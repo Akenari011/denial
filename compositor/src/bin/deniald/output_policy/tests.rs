@@ -298,3 +298,51 @@ fn only_a_dark_panel_waits_for_the_debounce_and_only_while_a_monitor_may_cover_i
     assert!(!cover.panel_waits_for_debounce("DP-1", false));
     assert!(!open().panel_waits_for_debounce("DSI-1", false));
 }
+
+#[test]
+fn flip_clamshell_switches_between_inner_and_cover_dsi_panels() {
+    let open_sel = select_outputs(["DSI-1", "DSI-2"], &names(&[]), &open());
+    assert_eq!(open_sel.lit, names(&["DSI-1"]));
+    assert_eq!(open_sel.unlit, ["DSI-2"]);
+    assert_eq!(
+        open_sel.policy,
+        OutputPolicy::Clamshell {
+            covered: vec!["DSI-2".to_owned()],
+            reason: CoverReason::Lid,
+        }
+    );
+
+    let closed_sel = select_outputs(["DSI-1", "DSI-2"], &names(&[]), &lid_closed());
+    assert_eq!(closed_sel.lit, names(&["DSI-2"]));
+    assert_eq!(closed_sel.unlit, ["DSI-1"]);
+    assert_eq!(
+        closed_sel.policy,
+        OutputPolicy::Clamshell {
+            covered: vec!["DSI-1".to_owned()],
+            reason: CoverReason::Lid,
+        }
+    );
+}
+
+#[test]
+fn flip_clamshell_fallback_and_reconcile_keep_saved_preferences() {
+    let closed_fallback =
+        select_outputs(["DSI-1", "DSI-2"], &names(&["DSI-1", "DSI-2"]), &lid_closed());
+    assert_eq!(closed_fallback.lit, names(&["DSI-2"]));
+    assert_eq!(
+        closed_fallback.policy,
+        OutputPolicy::Fallback {
+            output: "DSI-2".to_owned()
+        }
+    );
+
+    let reconciled_open =
+        reconcile_disabled_outputs(&["DSI-1", "DSI-2"], &names(&[]), &open(), |n| n == "DSI-1");
+    assert!(reconciled_open.is_empty());
+
+    let reconciled_closed =
+        reconcile_disabled_outputs(&["DSI-1", "DSI-2"], &names(&[]), &lid_closed(), |n| {
+            n == "DSI-2"
+        });
+    assert!(reconciled_closed.is_empty());
+}

@@ -159,6 +159,28 @@ impl MonitorChecks {
     }
 }
 
+/// On clamshell flip devices with two built-in DSI panels (inner primary +
+/// outer cover), returns the primary inner DSI connector name so the lid
+/// toggles between inner (open) and cover (closed) panels.
+fn flip_primary_dsi<'a>(connected: &[&'a str]) -> Option<&'a str> {
+    let mut dsi = connected.iter().copied().filter(|name| name.starts_with("DSI-"));
+    let first = dsi.next()?;
+    dsi.next().map(|_| first)
+}
+
+fn is_panel_covered(name: &str, flip_primary: Option<&str>, lid_closed: bool) -> bool {
+    if let Some(primary) = flip_primary
+        && name.starts_with("DSI-")
+    {
+        return if lid_closed {
+            name == primary
+        } else {
+            name != primary
+        };
+    }
+    lid_closed && is_internal_panel(name)
+}
+
 /// How the lit outputs relate to the saved preferences.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum OutputPolicy {
@@ -226,6 +248,7 @@ pub(super) fn select_outputs<'a>(
     cover: &PanelCover,
 ) -> OutputSelection {
     let connected = connected.into_iter().collect::<Vec<_>>();
+    let flip_primary = flip_primary_dsi(&connected);
     let preferred = connected
         .iter()
         .copied()
@@ -235,7 +258,7 @@ pub(super) fn select_outputs<'a>(
     let (lit, policy) = if preferred.is_empty() {
         let visible_panel = connected
             .iter()
-            .find(|name| is_internal_panel(name) && !cover.lid_closed);
+            .find(|name| is_internal_panel(name) && !is_panel_covered(name, flip_primary, cover.lid_closed));
         let external = connected.iter().find(|name| !is_internal_panel(name));
         match visible_panel.or(external) {
             Some(output) => (
@@ -248,12 +271,22 @@ pub(super) fn select_outputs<'a>(
             None => (Vec::new(), OutputPolicy::Covered),
         }
     } else {
-        let reason = cover.reason(&preferred);
-        let covered = preferred
-            .iter()
-            .copied()
-            .filter(|name| reason.is_some() && is_internal_panel(name))
-            .collect::<Vec<_>>();
+        let reason = cover
+            .reason(&preferred)
+            .or_else(|| flip_primary.map(|_| CoverReason::Lid));
+        let covered = match reason {
+            Some(CoverReason::Monitor) => preferred
+                .iter()
+                .copied()
+                .filter(|name| is_internal_panel(name))
+                .collect::<Vec<_>>(),
+            Some(CoverReason::Lid) => preferred
+                .iter()
+                .copied()
+                .filter(|name| is_panel_covered(name, flip_primary, cover.lid_closed))
+                .collect::<Vec<_>>(),
+            None => Vec::new(),
+        };
         match reason {
             Some(reason) if !covered.is_empty() && covered.len() < preferred.len() => {
                 let lit = preferred
@@ -346,7 +379,7 @@ impl OutputPolicyJournal {
                 reason: CoverReason::Lid,
             } => info!(
                 ?covered,
-                "the lid is closed; turning off the built-in panel while another display stays on"
+                "leaving covered built-in panel off while the active display stays on"
             ),
             OutputPolicy::Clamshell {
                 covered,
