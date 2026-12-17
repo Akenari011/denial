@@ -169,6 +169,13 @@ pub(super) fn touch_output_for_device<'a>(
     resolved.map(|(index, _)| &frontend.outputs[index])
 }
 
+fn touch_output_powered(explicit_output: bool, output_powered: Option<bool>) -> bool {
+    match output_powered {
+        Some(powered) => powered,
+        None => !explicit_output,
+    }
+}
+
 fn touch_device_mapping(
     frontend: &WaylandFrontend,
     device: &LibinputDevice,
@@ -230,6 +237,14 @@ mod absolute_touch_bounds_tests {
                 assert!(position.y >= 150.0 && position.y < 750.0);
             }
         }
+    }
+
+    #[test]
+    fn explicit_wl_output_touch_is_suppressed_while_its_panel_is_unlit() {
+        assert!(!touch_output_powered(true, None));
+        assert!(touch_output_powered(true, Some(true)));
+        assert!(!touch_output_powered(true, Some(false)));
+        assert!(touch_output_powered(false, None));
     }
 }
 
@@ -2466,13 +2481,14 @@ fn process_input_event(
                 .as_ref()
                 .map(|frontend| {
                     let output = touch_output_for_device(frontend, &device);
-                    let powered = output.is_none_or(|output| {
+                    let output_powered = output.map(|output| {
                         state
                             .output_power_requests
                             .get(&output.id)
                             .copied()
                             .unwrap_or(output.powered)
                     });
+                    let powered = touch_output_powered(device.output_name().is_some(), output_powered);
                     let mapping = output
                         .map(|output| (output.logical_geometry, output.transform))
                         .unwrap_or((frontend.touch_bounds, frontend.touch_transform));
