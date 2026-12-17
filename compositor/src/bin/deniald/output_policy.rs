@@ -16,6 +16,28 @@ pub(super) fn is_internal_panel(name: &str) -> bool {
     name.starts_with("DSI-") || name.starts_with("eDP-") || name.starts_with("LVDS-")
 }
 
+/// On clamshell flip devices with two built-in DSI panels (inner primary +
+/// outer cover), returns the primary inner DSI connector name so the lid
+/// toggles between inner (open) and cover (closed) panels.
+fn flip_primary_dsi<'a>(connected: &[&'a str]) -> Option<&'a str> {
+    let mut dsi = connected.iter().copied().filter(|name| name.starts_with("DSI-"));
+    let first = dsi.next()?;
+    dsi.next().map(|_| first)
+}
+
+fn is_panel_covered(name: &str, flip_primary: Option<&str>, lid_closed: bool) -> bool {
+    if let Some(primary) = flip_primary
+        && name.starts_with("DSI-")
+    {
+        return if lid_closed {
+            name == primary
+        } else {
+            name != primary
+        };
+    }
+    lid_closed && is_internal_panel(name)
+}
+
 /// How the lit outputs relate to the saved preferences.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum OutputPolicy {
@@ -67,6 +89,7 @@ pub(super) fn select_outputs<'a>(
     lid_closed: bool,
 ) -> OutputSelection {
     let connected = connected.into_iter().collect::<Vec<_>>();
+    let flip_primary = flip_primary_dsi(&connected);
     let preferred = connected
         .iter()
         .copied()
@@ -76,7 +99,7 @@ pub(super) fn select_outputs<'a>(
     let (lit, policy) = if preferred.is_empty() {
         let visible_panel = connected
             .iter()
-            .find(|name| is_internal_panel(name) && !lid_closed);
+            .find(|name| is_internal_panel(name) && !is_panel_covered(name, flip_primary, lid_closed));
         let external = connected.iter().find(|name| !is_internal_panel(name));
         match visible_panel.or(external) {
             Some(output) => (
@@ -92,7 +115,7 @@ pub(super) fn select_outputs<'a>(
         let covered = preferred
             .iter()
             .copied()
-            .filter(|name| lid_closed && is_internal_panel(name))
+            .filter(|name| is_panel_covered(name, flip_primary, lid_closed))
             .collect::<Vec<_>>();
         if covered.is_empty() || covered.len() == preferred.len() {
             (preferred, OutputPolicy::Preferred)
@@ -183,7 +206,7 @@ impl OutputPolicyJournal {
             }
             OutputPolicy::Clamshell { covered } => info!(
                 ?covered,
-                "the lid is closed; turning off the built-in panel while another display stays on"
+                "leaving covered built-in panel off while the active display stays on"
             ),
             OutputPolicy::Fallback { output } => warn!(
                 output,
@@ -324,5 +347,48 @@ mod tests {
         let reconciled =
             reconcile_disabled_outputs(&["DP-1", "DSI-1"], &names(&["DSI-1"]), false, |_| true);
         assert!(reconciled.is_empty());
+    }
+
+    #[test]
+    fn flip_clamshell_switches_between_inner_and_cover_dsi_panels() {
+        let open = select_outputs(["DSI-1", "DSI-2"], &names(&[]), false);
+        assert_eq!(open.lit, names(&["DSI-1"]));
+        assert_eq!(open.unlit, ["DSI-2"]);
+        assert_eq!(
+            open.policy,
+            OutputPolicy::Clamshell {
+                covered: vec!["DSI-2".to_owned()]
+            }
+        );
+
+        let closed = select_outputs(["DSI-1", "DSI-2"], &names(&[]), true);
+        assert_eq!(closed.lit, names(&["DSI-2"]));
+        assert_eq!(closed.unlit, ["DSI-1"]);
+        assert_eq!(
+            closed.policy,
+            OutputPolicy::Clamshell {
+                covered: vec!["DSI-1".to_owned()]
+            }
+        );
+    }
+
+    #[test]
+    fn flip_clamshell_fallback_and_reconcile_keep_saved_preferences() {
+        let closed_fallback = select_outputs(["DSI-1", "DSI-2"], &names(&["DSI-1", "DSI-2"]), true);
+        assert_eq!(closed_fallback.lit, names(&["DSI-2"]));
+        assert_eq!(
+            closed_fallback.policy,
+            OutputPolicy::Fallback {
+                output: "DSI-2".to_owned()
+            }
+        );
+
+        let reconciled_open =
+            reconcile_disabled_outputs(&["DSI-1", "DSI-2"], &names(&[]), false, |n| n == "DSI-1");
+        assert!(reconciled_open.is_empty());
+
+        let reconciled_closed =
+            reconcile_disabled_outputs(&["DSI-1", "DSI-2"], &names(&[]), true, |n| n == "DSI-2");
+        assert!(reconciled_closed.is_empty());
     }
 }
