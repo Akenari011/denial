@@ -120,6 +120,20 @@ fn unrelated_multiple_backlights_remain_unclaimed() {
 }
 
 #[test]
+fn dual_dsi_display_subsystem_pairs_sibling_backlights_by_index() {
+    let fixture = SysfsFixture::new();
+    let dpu = "ae00000.display-subsystem/ae01000.display-controller/drm/card0";
+    fixture.connector("card0-DSI-1", "connected", dpu, true);
+    fixture.connector("card0-DSI-2", "connected", dpu, true);
+    fixture.backlight("ae96000.dsi.0", "ae00000.display-subsystem/ae96000.dsi/ae96000.dsi.0", "raw");
+    fixture.backlight("ae94000.dsi.0", "ae00000.display-subsystem/ae94000.dsi/ae94000.dsi.0", "raw");
+    let displays = fixture.backlights();
+    assert_eq!(displays.len(), 2);
+    assert_eq!(displays["DSI-1"].name, "ae94000.dsi.0");
+    assert_eq!(displays["DSI-2"].name, "ae96000.dsi.0");
+}
+
+#[test]
 fn ddc_discovery_preserves_bus_and_edid_for_both_sysfs_layouts() {
     let fixture = SysfsFixture::new();
     for (name, modern, bus) in [("card0-DP-1", true, 7), ("card1-HDMI-A-1", false, 8)] {
