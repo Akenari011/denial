@@ -591,6 +591,19 @@ fn paths_related(left: &Path, right: &Path) -> bool {
     left == right || left.starts_with(right) || right.starts_with(left)
 }
 
+fn display_subsystem_root(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|ancestor| {
+        ancestor
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "display-subsystem" || name.ends_with(".display-subsystem"))
+    })
+}
+
+fn dsi_connector_index(name: &str) -> Option<u32> {
+    name.strip_prefix("DSI-")?.parse().ok()
+}
+
 fn drm_connector_sysfs_entry(path: &Path) -> bool {
     // Older kernels expose connector status without connector_id. Neither
     // brightness provider needs the numeric ID; names, device ancestry and
@@ -668,6 +681,49 @@ fn discover_backlights(backlight_root: &Path, drm_root: &Path) -> HashMap<String
         }
         displays.insert(connector.clone(), (*selected).clone());
     }
+
+    // Dual-DSI foldables (e.g. Qualcomm MDSS) expose sibling DSI panel
+    // backlights under `<addr>.display-subsystem/<dsi>.dsi/<dsi>.dsi.0` while
+    // every connector's `device` resolves to the display-controller/card.
+    // When direct ancestry matching leaves multiple DSI connectors unclaimed
+    // under the same display-subsystem and the count matches that subsystem's
+    // unclaimed backlights, pair them deterministically by DSI index.
+    let mut unclaimed_by_root: HashMap<PathBuf, Vec<(u32, String)>> = HashMap::new();
+    for (connector, connector_device) in &connectors {
+        if displays.contains_key(connector) {
+            continue;
+        }
+        let Some(index) = dsi_connector_index(connector) else {
+            continue;
+        };
+        let Some(root) = display_subsystem_root(connector_device) else {
+            continue;
+        };
+        unclaimed_by_root
+            .entry(root.to_path_buf())
+            .or_default()
+            .push((index, connector.clone()));
+    }
+    for (root, mut dsi_connectors) in unclaimed_by_root {
+        if dsi_connectors.len() < 2 {
+            continue;
+        }
+        dsi_connectors.sort_by_key(|(index, _)| *index);
+        let sibling_backlights = backlights
+            .iter()
+            .filter(|backlight| {
+                !displays.values().any(|used| used.name == backlight.name)
+                    && backlight.device_path.starts_with(&root)
+            })
+            .collect::<Vec<_>>();
+        if dsi_connectors.len() != sibling_backlights.len() {
+            continue;
+        }
+        for ((_, connector), backlight) in dsi_connectors.into_iter().zip(sibling_backlights) {
+            displays.insert(connector, backlight.clone());
+        }
+    }
+
     displays
 }
 
