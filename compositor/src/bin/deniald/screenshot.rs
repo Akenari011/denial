@@ -202,7 +202,7 @@ fn run_writer_worker(
 fn handle_screenshot_job(job: ScreenshotJob, clipboard: &ClipboardManager) {
     match write_png(job) {
         Ok(output) => {
-            info!(path = %output.path.display(), "saved screenshot");
+            info!(path = %output.path.display(), bytes = output.png.len(), "saved screenshot");
             match clipboard.set_image_png(output.png) {
                 Ok(item_id) => {
                     info!(item_id, "published screenshot to the clipboard");
@@ -534,23 +534,6 @@ struct WrittenScreenshot {
     png: Vec<u8>,
 }
 
-struct ScreenshotPngSink {
-    file: BufWriter<File>,
-    clipboard: Vec<u8>,
-}
-
-impl Write for ScreenshotPngSink {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        let written = self.file.write(data)?;
-        self.clipboard.extend_from_slice(&data[..written]);
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
 fn write_png(mut job: ScreenshotJob) -> Result<WrittenScreenshot, Box<dyn Error + Send + Sync>> {
     let expected = usize::try_from(job.width)?
         .checked_mul(usize::try_from(job.height)?)
@@ -569,22 +552,25 @@ fn write_png(mut job: ScreenshotJob) -> Result<WrittenScreenshot, Box<dyn Error 
     let directory = screenshot_directory()?;
     fs::create_dir_all(&directory)?;
     let (file, path) = create_screenshot_file(&directory)?;
-    let mut sink = ScreenshotPngSink {
-        file: BufWriter::new(file),
-        clipboard: Vec::new(),
-    };
+    let mut png = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut sink, job.width, job.height);
+        let mut encoder = png::Encoder::new(&mut png, job.width, job.height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header()?;
         writer.write_image_data(&job.pixels)?;
         writer.finish()?;
     }
+    // Write the complete PNG through one buffer and force it to disk. The
+    // streaming sink could report success while the file stayed empty after
+    // an unclean shutdown on bixi.
+    let mut sink = BufWriter::new(file);
+    sink.write_all(&png)?;
     sink.flush()?;
+    sink.get_ref().sync_all()?;
     Ok(WrittenScreenshot {
         path,
-        png: sink.clipboard,
+        png,
     })
 }
 
