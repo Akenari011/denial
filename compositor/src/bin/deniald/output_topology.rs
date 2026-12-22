@@ -209,6 +209,8 @@ fn cover_panel_rotation(
 ) -> OutputTransform {
     if lid_closed && name == "DSI-2" {
         match rotation {
+            OutputTransform::Normal => OutputTransform::Rotate180,
+            OutputTransform::Rotate180 => OutputTransform::Normal,
             OutputTransform::Rotate90 => OutputTransform::Rotate270,
             OutputTransform::Rotate270 => OutputTransform::Rotate90,
             other => other,
