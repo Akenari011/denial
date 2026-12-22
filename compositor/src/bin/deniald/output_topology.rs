@@ -108,7 +108,8 @@ impl RuntimeOutputConfiguration {
             .copied()
             .unwrap_or(OutputTransform::Normal);
         if orientation_sensor_output(name) {
-            baseline.rotated_by(self.sensor_rotation)
+            let rotation = cover_panel_rotation(self.lid_closed, name, self.sensor_rotation);
+            baseline.rotated_by(rotation)
         } else {
             baseline
         }
@@ -120,7 +121,8 @@ impl RuntimeOutputConfiguration {
         effective: OutputTransform,
     ) -> OutputTransform {
         if orientation_sensor_output(name) {
-            effective.rotated_by(self.sensor_rotation.inverse_rotation())
+            let rotation = cover_panel_rotation(self.lid_closed, name, self.sensor_rotation);
+            effective.rotated_by(rotation.inverse_rotation())
         } else {
             effective
         }
@@ -136,6 +138,24 @@ impl RuntimeOutputConfiguration {
 
 pub(super) fn orientation_sensor_output(name: &str) -> bool {
     output_policy::is_internal_panel(name)
+}
+
+/// A clamshell's cover panel (DSI-2) faces away from the inner panel, so
+/// landscape left/right are mirrored relative to the sensor frame.
+fn cover_panel_rotation(
+    lid_closed: bool,
+    name: &str,
+    rotation: OutputTransform,
+) -> OutputTransform {
+    if lid_closed && name == "DSI-2" {
+        match rotation {
+            OutputTransform::Rotate90 => OutputTransform::Rotate270,
+            OutputTransform::Rotate270 => OutputTransform::Rotate90,
+            other => other,
+        }
+    } else {
+        rotation
+    }
 }
 
 fn connector_name(connector: &connector::Info) -> String {
