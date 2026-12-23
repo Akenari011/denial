@@ -97,3 +97,11 @@ fn recovery_cancellation_removes_all_dpms_exceptions() {
         None,
     );
 }
+
+#[test]
+fn cover_wake_rebuild_is_enabled_by_default_and_disabled_by_env_one() {
+    assert!(cover_wake_rebuild_enabled_from_env(None));
+    assert!(cover_wake_rebuild_enabled_from_env(Some("")));
+    assert!(cover_wake_rebuild_enabled_from_env(Some("0")));
+    assert!(!cover_wake_rebuild_enabled_from_env(Some("1")));
+}

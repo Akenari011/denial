@@ -112,6 +112,7 @@ pub(super) struct RuntimeState {
     pub(super) topology_dirty: bool,
     pub(super) output_power_requests: BTreeMap<OutputId, bool>,
     pub(super) kms_reconfigure_requested: bool,
+    pub(super) force_recreate_scanouts: bool,
     pub(super) kms_presentation_recovery_requested: bool,
     pub(super) resident_geometry_reconfigure_requested: bool,
     pub(super) device_removed: bool,
