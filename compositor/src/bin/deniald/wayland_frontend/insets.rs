@@ -124,6 +124,21 @@ pub(super) const MOBILE_STATUS_INSET: i32 = 48;
 /// window: twice the pill's centre line (`gesturePillCentre` in the shell).
 pub(super) const MOBILE_HOME_INSET: u32 = 24;
 
+/// What the shell's own bars cover of a phone window's surface. An ordinary
+/// window is configured below the status strip, so the bar covers none of its
+/// surface; a self-managed window covers the strip and must avoid it itself.
+/// The home pill lies over every phone window except one resized above the
+/// keyboard, which ends where the keyboard starts.
+fn mobile_system_insets(self_managed: bool, keyboard_resized: bool) -> (u32, u32) {
+    let top = if self_managed {
+        MOBILE_STATUS_INSET as u32
+    } else {
+        0
+    };
+    let bottom = if keyboard_resized { 0 } else { MOBILE_HOME_INSET };
+    (top, bottom)
+}
+
 struct SelfManagedInsets;
 
 pub(super) fn self_managed(surface: &WlSurface) -> bool {
@@ -212,6 +227,11 @@ impl Dispatch<DenialInsetsManagerV1, ()> for RuntimeState {
                     && let Some(window) = frontend.window_for_root_surface(&surface)
                 {
                     frontend.configure_mobile_window(&window);
+                }
+                // The declaration moves the window under the status strip, so
+                // any system insets object already bound to it changes with it.
+                if let Some(frontend) = state.wayland.as_mut() {
+                    frontend.send_system_insets();
                 }
                 state.scene_sync.mark_dirty();
             }
@@ -334,13 +354,10 @@ impl WaylandFrontend {
         }
         // A window resized above the keyboard ends where the keyboard
         // starts, so the home pill sits over the keyboard instead.
-        let bottom = if self.keyboard_insets.resized.as_ref() == Some(&root) {
-            0
-        } else {
-            MOBILE_HOME_INSET
-        };
+        let keyboard_resized = self.keyboard_insets.resized.as_ref() == Some(&root);
+        let (top, bottom) = mobile_system_insets(self_managed(&root), keyboard_resized);
         (
-            super::app_scale::client_length(surface, MOBILE_STATUS_INSET as u32),
+            super::app_scale::client_length(surface, top),
             super::app_scale::client_length(surface, bottom),
         )
     }

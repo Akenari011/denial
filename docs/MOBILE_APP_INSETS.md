@@ -105,11 +105,14 @@ has at most one object; a second request raises `system_insets_exists`.
 
 Only the mobile presentation reports non-zero values: **48** at the top, the
 status bar, and **24** at the bottom, twice `gesturePillCentre`, for a window
-on the phone with mobile placement that is not full screen. A window on a
-desk, every window in the desktop layout and a full-screen window get zero.
-deniald resends when the presentation changes, a window goes full screen or
-back, a window maps or moves between the phone and a desk, and when outputs
-change. A surface that has not mapped yet gets the phone's values.
+on the phone with mobile placement that is not full screen. The top value is
+**48** only for a self-managed surface, which covers the status strip; an
+ordinary window is configured below the strip, so the bar covers none of its
+surface and it gets **0** at the top. A window on a desk, every window in the
+desktop layout and a full-screen window get zero. deniald resends when the
+presentation changes, a window goes full screen or back, a window maps or
+moves between the phone and a desk, and when outputs change. A surface that
+has not mapped yet gets the values its declaration would receive once mapped.
 
 Droidloom binds version 3 and passes the values to Android as each task's
 status and navigation bar insets. Without the global, as under other

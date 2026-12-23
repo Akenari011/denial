@@ -165,7 +165,18 @@ impl MonitorChecks {
 fn flip_primary_dsi<'a>(connected: &[&'a str]) -> Option<&'a str> {
     let mut dsi = connected.iter().copied().filter(|name| name.starts_with("DSI-"));
     let first = dsi.next()?;
-    dsi.next().map(|_| first)
+    let second = dsi.next()?;
+    // The inner panel is DSI-1; do not depend on the caller's connector order.
+    Some(
+        [first, second]
+            .into_iter()
+            .min_by_key(|name| {
+                name.strip_prefix("DSI-")
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .unwrap_or(u32::MAX)
+            })
+            .unwrap_or(first),
+    )
 }
 
 fn is_panel_covered(name: &str, flip_primary: Option<&str>, lid_closed: bool) -> bool {
@@ -181,6 +192,23 @@ fn is_panel_covered(name: &str, flip_primary: Option<&str>, lid_closed: bool) ->
     lid_closed && is_internal_panel(name)
 }
 
+/// The output to light when the saved preferences leave no visible display on.
+/// A panel the user can see comes first, because a disabled external output may
+/// be a switched-off TV, a projector, or a capture device; any external output
+/// comes next. A covered panel is never chosen.
+fn fallback_output<'a>(
+    connected: &[&'a str],
+    flip_primary: Option<&str>,
+    lid_closed: bool,
+) -> Option<&'a str> {
+    let visible_panel = connected
+        .iter()
+        .copied()
+        .find(|name| is_internal_panel(name) && !is_panel_covered(name, flip_primary, lid_closed));
+    let external = connected.iter().copied().find(|name| !is_internal_panel(name));
+    visible_panel.or(external)
+}
+
 /// How the lit outputs relate to the saved preferences.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum OutputPolicy {
@@ -192,11 +220,11 @@ pub(super) enum OutputPolicy {
         covered: Vec<String>,
         reason: CoverReason,
     },
-    /// The saved preferences disable every connected output, so this one
-    /// stays lit until a preferred output returns.
+    /// The saved preferences light no visible display, so this one stays lit
+    /// until a preferred output returns or the lid opens.
     Fallback { output: String },
-    /// The saved preferences disable every connected output, and the closed
-    /// lid covers each remaining candidate.
+    /// The saved preferences light no visible display, and no connected
+    /// output is visible.
     Covered,
 }
 
@@ -236,12 +264,13 @@ impl OutputSelection {
 /// Preferred outputs are lit, except built-in panels that the closed lid or
 /// a monitor covers while another preferred output stays lit. A monitor
 /// covers them only while it is lit itself, so a monitor that `disabled=`
-/// turns off covers nothing. When the preferences disable every connected
-/// output, one output is lit anyway. A built-in panel the user can see comes
+/// turns off covers nothing. When the preferences light no visible display,
+/// one visible output is lit anyway. A built-in panel the user can see comes
 /// first, because a disabled external output may be a switched-off TV, a
-/// projector, or a capture device. Any external output comes next. A panel
-/// under a closed lid is never chosen; nothing is lit until the lid opens or
-/// another output appears.
+/// projector, or a capture device. Any external output comes next. A covered
+/// panel is never chosen: on a clamshell flip device the closed lid hides the
+/// inner panel and the open lid hides the cover panel. Nothing is lit until a
+/// visible panel or another output appears.
 pub(super) fn select_outputs<'a>(
     connected: impl IntoIterator<Item = &'a str>,
     disabled: &BTreeSet<String>,
@@ -256,15 +285,11 @@ pub(super) fn select_outputs<'a>(
         .collect::<Vec<_>>();
 
     let (lit, policy) = if preferred.is_empty() {
-        let visible_panel = connected
-            .iter()
-            .find(|name| is_internal_panel(name) && !is_panel_covered(name, flip_primary, cover.lid_closed));
-        let external = connected.iter().find(|name| !is_internal_panel(name));
-        match visible_panel.or(external) {
+        match fallback_output(&connected, flip_primary, cover.lid_closed) {
             Some(output) => (
-                vec![*output],
+                vec![output],
                 OutputPolicy::Fallback {
-                    output: (*output).to_owned(),
+                    output: output.to_owned(),
                 },
             ),
             None if connected.is_empty() => (Vec::new(), OutputPolicy::Preferred),
@@ -288,6 +313,24 @@ pub(super) fn select_outputs<'a>(
             None => Vec::new(),
         };
         match reason {
+            Some(CoverReason::Lid)
+                if flip_primary.is_some() && covered.len() == preferred.len() =>
+            {
+                // On a clamshell flip device, the covered DSI panel is either
+                // the inner panel behind the closed lid or the cover panel
+                // facing away while the lid is open. Never light it: prefer
+                // the visible panel (or an external display), and leave
+                // everything off when none is.
+                match fallback_output(&connected, flip_primary, cover.lid_closed) {
+                    Some(output) => (
+                        vec![output],
+                        OutputPolicy::Fallback {
+                            output: output.to_owned(),
+                        },
+                    ),
+                    None => (Vec::new(), OutputPolicy::Covered),
+                }
+            }
             Some(reason) if !covered.is_empty() && covered.len() < preferred.len() => {
                 let lit = preferred
                     .into_iter()
@@ -391,7 +434,7 @@ impl OutputPolicyJournal {
             ),
             OutputPolicy::Fallback { output } => warn!(
                 output,
-                "the saved preferences turn off every connected display; \
+                "the saved preferences light no visible display; \
                  keeping this one on until a preferred display returns"
             ),
             OutputPolicy::Covered => warn!(

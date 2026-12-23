@@ -335,3 +335,14 @@ fn dialog_keeps_parent_and_receives_mobile_states_and_size() {
     assert_eq!(&event[5..], &EDGES.map(|edge| edge as u32));
     assert!(fixture.configure((360, 752)).is_empty());
 }
+
+#[test]
+fn system_insets_cover_only_the_bars_over_the_surface() {
+    // A self-managed surface spans the status strip and must avoid it itself.
+    assert_eq!(mobile_system_insets(true, false), (48, 24));
+    // An ordinary window is configured below the status strip: the status bar
+    // covers none of its surface, while the home pill still lies over it.
+    assert_eq!(mobile_system_insets(false, false), (0, 24));
+    // A window resized above the keyboard ends where the keyboard starts.
+    assert_eq!(mobile_system_insets(false, true), (0, 0));
+}

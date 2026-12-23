@@ -346,3 +346,134 @@ fn flip_clamshell_fallback_and_reconcile_keep_saved_preferences() {
         });
     assert!(reconciled_closed.is_empty());
 }
+
+#[test]
+fn flip_clamshell_never_lights_the_panel_the_lid_covers() {
+    let open_sel = select_outputs(["DSI-1", "DSI-2"], &names(&["DSI-1"]), &open());
+    assert_eq!(open_sel.lit, names(&["DSI-1"]));
+    assert_eq!(open_sel.unlit, ["DSI-2"]);
+    assert_eq!(
+        open_sel.policy,
+        OutputPolicy::Fallback {
+            output: "DSI-1".to_owned()
+        }
+    );
+
+    let closed_sel = select_outputs(["DSI-1", "DSI-2"], &names(&["DSI-2"]), &lid_closed());
+    assert_eq!(closed_sel.lit, names(&["DSI-2"]));
+    assert_eq!(closed_sel.unlit, ["DSI-1"]);
+    assert_eq!(
+        closed_sel.policy,
+        OutputPolicy::Fallback {
+            output: "DSI-2".to_owned()
+        }
+    );
+
+    let reversed = select_outputs(["DSI-2", "DSI-1"], &names(&["DSI-2"]), &lid_closed());
+    assert_eq!(reversed.lit, names(&["DSI-2"]));
+    assert_eq!(
+        reversed.policy,
+        OutputPolicy::Fallback {
+            output: "DSI-2".to_owned()
+        }
+    );
+
+    let open_docked = select_outputs(
+        ["DSI-1", "DSI-2", "DP-1"],
+        &names(&["DSI-1", "DP-1"]),
+        &open(),
+    );
+    assert_eq!(open_docked.lit, names(&["DSI-1"]));
+    assert_eq!(open_docked.unlit, ["DSI-2", "DP-1"]);
+
+    let closed_docked = select_outputs(
+        ["DSI-1", "DSI-2", "DP-1"],
+        &names(&["DSI-2", "DP-1"]),
+        &lid_closed(),
+    );
+    assert_eq!(closed_docked.lit, names(&["DSI-2"]));
+    assert_eq!(closed_docked.unlit, ["DSI-1", "DP-1"]);
+}
+
+#[test]
+fn flip_clamshell_docked_keeps_the_visible_panel_and_desk_lit() {
+    let open_sel = select_outputs(["DSI-1", "DSI-2", "DP-1"], &names(&[]), &open());
+    assert_eq!(open_sel.lit, names(&["DP-1", "DSI-1"]));
+    assert_eq!(open_sel.unlit, ["DSI-2"]);
+    assert_eq!(
+        open_sel.policy,
+        OutputPolicy::Clamshell {
+            covered: vec!["DSI-2".to_owned()],
+            reason: CoverReason::Lid,
+        }
+    );
+
+    let closed_sel = select_outputs(["DSI-1", "DSI-2", "DP-1"], &names(&[]), &lid_closed());
+    assert_eq!(closed_sel.lit, names(&["DP-1", "DSI-2"]));
+    assert_eq!(closed_sel.unlit, ["DSI-1"]);
+    assert_eq!(
+        closed_sel.policy,
+        OutputPolicy::Clamshell {
+            covered: vec!["DSI-1".to_owned()],
+            reason: CoverReason::Lid,
+        }
+    );
+}
+
+#[test]
+fn flip_clamshell_lights_only_the_visible_panel_for_every_preference() {
+    let outputs = ["DSI-1", "DSI-2", "DP-1"];
+    for mask in 0..(1u8 << outputs.len()) {
+        let disabled = outputs
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1u8 << *bit) != 0)
+            .map(|(_, name)| (*name).to_owned())
+            .collect::<BTreeSet<_>>();
+        for is_closed in [false, true] {
+            let cover = if is_closed { lid_closed() } else { open() };
+            let selection = select_outputs(outputs, &disabled, &cover);
+            let covered = if is_closed { "DSI-1" } else { "DSI-2" };
+            let visible = if is_closed { "DSI-2" } else { "DSI-1" };
+            let lit_dsi = selection
+                .lit
+                .iter()
+                .filter(|name| name.starts_with("DSI-"))
+                .count();
+            assert!(lit_dsi <= 1, "mask {mask} lid {is_closed}: {selection:?}");
+            assert!(
+                !selection.lit.contains(covered),
+                "mask {mask} lid {is_closed}: covered {covered} lit: {selection:?}"
+            );
+            if !selection.lit.contains("DP-1") {
+                assert!(
+                    selection.lit.contains(visible),
+                    "mask {mask} lid {is_closed}: no visible display lit: {selection:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn flip_clamshell_reconcile_preserves_preferences_without_darkening_the_visible_panel() {
+    let reconciled = reconcile_disabled_outputs(
+        &["DSI-1", "DSI-2"],
+        &names(&["DSI-2"]),
+        &lid_closed(),
+        |name| name == "DSI-1",
+    );
+    assert_eq!(reconciled, names(&["DSI-2"]));
+    let selection = select_outputs(["DSI-1", "DSI-2"], &reconciled, &lid_closed());
+    assert_eq!(selection.lit, names(&["DSI-2"]));
+
+    let reconciled = reconcile_disabled_outputs(
+        &["DSI-1", "DSI-2"],
+        &names(&["DSI-1"]),
+        &open(),
+        |name| name == "DSI-2",
+    );
+    assert_eq!(reconciled, names(&["DSI-1"]));
+    let selection = select_outputs(["DSI-1", "DSI-2"], &reconciled, &open());
+    assert_eq!(selection.lit, names(&["DSI-1"]));
+}
