@@ -22,7 +22,18 @@ pub(super) fn is_internal_panel(name: &str) -> bool {
 fn flip_primary_dsi<'a>(connected: &[&'a str]) -> Option<&'a str> {
     let mut dsi = connected.iter().copied().filter(|name| name.starts_with("DSI-"));
     let first = dsi.next()?;
-    dsi.next().map(|_| first)
+    let second = dsi.next()?;
+    // The inner panel is DSI-1; do not depend on the caller's connector order.
+    Some(
+        [first, second]
+            .into_iter()
+            .min_by_key(|name| {
+                name.strip_prefix("DSI-")
+                    .and_then(|id| id.parse::<u32>().ok())
+                    .unwrap_or(u32::MAX)
+            })
+            .unwrap_or(first),
+    )
 }
 
 fn is_panel_covered(name: &str, flip_primary: Option<&str>, lid_closed: bool) -> bool {
@@ -38,6 +49,23 @@ fn is_panel_covered(name: &str, flip_primary: Option<&str>, lid_closed: bool) ->
     lid_closed && is_internal_panel(name)
 }
 
+/// The output to light when the saved preferences leave no visible display on.
+/// A panel the user can see comes first, because a disabled external output may
+/// be a switched-off TV, a projector, or a capture device; any external output
+/// comes next. A covered panel is never chosen.
+fn fallback_output<'a>(
+    connected: &[&'a str],
+    flip_primary: Option<&str>,
+    lid_closed: bool,
+) -> Option<&'a str> {
+    let visible_panel = connected
+        .iter()
+        .copied()
+        .find(|name| is_internal_panel(name) && !is_panel_covered(name, flip_primary, lid_closed));
+    let external = connected.iter().copied().find(|name| !is_internal_panel(name));
+    visible_panel.or(external)
+}
+
 /// How the lit outputs relate to the saved preferences.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum OutputPolicy {
@@ -46,11 +74,11 @@ pub(super) enum OutputPolicy {
     /// The closed lid covers these built-in panels while another preferred
     /// output stays lit.
     Clamshell { covered: Vec<String> },
-    /// The saved preferences disable every connected output, so this one
-    /// stays lit until a preferred output returns.
+    /// The saved preferences light no visible display, so this one stays lit
+    /// until a preferred output returns or the lid opens.
     Fallback { output: String },
-    /// The saved preferences disable every connected output, and the closed
-    /// lid covers each remaining candidate.
+    /// The saved preferences light no visible display, and no connected
+    /// output is visible.
     Covered,
 }
 
@@ -77,12 +105,13 @@ pub(super) struct OutputSelection {
 /// Chooses which `connected` outputs are lit.
 ///
 /// Preferred outputs are lit, except built-in panels under a closed lid while
-/// another preferred output stays lit. When the preferences disable every
-/// connected output, one output is lit anyway. A built-in panel the user can
+/// another preferred output stays lit. When the preferences light no visible
+/// display, one visible output is lit anyway. A built-in panel the user can
 /// see comes first, because a disabled external output may be a switched-off
 /// TV, a projector, or a capture device. Any external output comes next. A
-/// panel under a closed lid is never chosen; nothing is lit until the lid
-/// opens or another output appears.
+/// covered panel is never chosen: on a clamshell flip device the closed lid
+/// hides the inner panel and the open lid hides the cover panel. Nothing is
+/// lit until a visible panel or another output appears.
 pub(super) fn select_outputs<'a>(
     connected: impl IntoIterator<Item = &'a str>,
     disabled: &BTreeSet<String>,
@@ -97,15 +126,11 @@ pub(super) fn select_outputs<'a>(
         .collect::<Vec<_>>();
 
     let (lit, policy) = if preferred.is_empty() {
-        let visible_panel = connected
-            .iter()
-            .find(|name| is_internal_panel(name) && !is_panel_covered(name, flip_primary, lid_closed));
-        let external = connected.iter().find(|name| !is_internal_panel(name));
-        match visible_panel.or(external) {
+        match fallback_output(&connected, flip_primary, lid_closed) {
             Some(output) => (
-                vec![*output],
+                vec![output],
                 OutputPolicy::Fallback {
-                    output: (*output).to_owned(),
+                    output: output.to_owned(),
                 },
             ),
             None if connected.is_empty() => (Vec::new(), OutputPolicy::Preferred),
@@ -117,8 +142,22 @@ pub(super) fn select_outputs<'a>(
             .copied()
             .filter(|name| is_panel_covered(name, flip_primary, lid_closed))
             .collect::<Vec<_>>();
-        if covered.is_empty() || covered.len() == preferred.len() {
+        if covered.is_empty() || (covered.len() == preferred.len() && flip_primary.is_none()) {
             (preferred, OutputPolicy::Preferred)
+        } else if covered.len() == preferred.len() {
+            // On a clamshell flip device, the covered DSI panel is either the
+            // inner panel behind the closed lid or the cover panel facing away
+            // while the lid is open. Never light it: prefer the visible panel
+            // (or an external display), and leave everything off when none is.
+            match fallback_output(&connected, flip_primary, lid_closed) {
+                Some(output) => (
+                    vec![output],
+                    OutputPolicy::Fallback {
+                        output: output.to_owned(),
+                    },
+                ),
+                None => (Vec::new(), OutputPolicy::Covered),
+            }
         } else {
             let lit = preferred
                 .into_iter()
@@ -210,7 +249,7 @@ impl OutputPolicyJournal {
             ),
             OutputPolicy::Fallback { output } => warn!(
                 output,
-                "the saved preferences turn off every connected display; \
+                "the saved preferences light no visible display; \
                  keeping this one on until a preferred display returns"
             ),
             OutputPolicy::Covered => warn!(
@@ -390,5 +429,143 @@ mod tests {
         let reconciled_closed =
             reconcile_disabled_outputs(&["DSI-1", "DSI-2"], &names(&[]), true, |n| n == "DSI-2");
         assert!(reconciled_closed.is_empty());
+    }
+
+    #[test]
+    fn flip_clamshell_never_lights_the_panel_the_lid_covers() {
+        // While open, a saved preference that leaves only the cover panel on
+        // must not light the cover panel facing away from the user.
+        let open = select_outputs(["DSI-1", "DSI-2"], &names(&["DSI-1"]), false);
+        assert_eq!(open.lit, names(&["DSI-1"]));
+        assert_eq!(open.unlit, ["DSI-2"]);
+        assert_eq!(
+            open.policy,
+            OutputPolicy::Fallback {
+                output: "DSI-1".to_owned()
+            }
+        );
+
+        // While closed, a saved preference that leaves only the inner panel on
+        // must not light the panel hidden behind the lid: the cover stays on.
+        let closed = select_outputs(["DSI-1", "DSI-2"], &names(&["DSI-2"]), true);
+        assert_eq!(closed.lit, names(&["DSI-2"]));
+        assert_eq!(closed.unlit, ["DSI-1"]);
+        assert_eq!(
+            closed.policy,
+            OutputPolicy::Fallback {
+                output: "DSI-2".to_owned()
+            }
+        );
+
+        // The primary inner panel is DSI-1 regardless of connector order.
+        let reversed = select_outputs(["DSI-2", "DSI-1"], &names(&["DSI-2"]), true);
+        assert_eq!(reversed.lit, names(&["DSI-2"]));
+        assert_eq!(
+            reversed.policy,
+            OutputPolicy::Fallback {
+                output: "DSI-2".to_owned()
+            }
+        );
+
+        // The visible panel is preferred to a disabled external display too.
+        let open_docked = select_outputs(
+            ["DSI-1", "DSI-2", "DP-1"],
+            &names(&["DSI-1", "DP-1"]),
+            false,
+        );
+        assert_eq!(open_docked.lit, names(&["DSI-1"]));
+        assert_eq!(open_docked.unlit, ["DSI-2", "DP-1"]);
+
+        let closed_docked = select_outputs(
+            ["DSI-1", "DSI-2", "DP-1"],
+            &names(&["DSI-2", "DP-1"]),
+            true,
+        );
+        assert_eq!(closed_docked.lit, names(&["DSI-2"]));
+        assert_eq!(closed_docked.unlit, ["DSI-1", "DP-1"]);
+    }
+
+    #[test]
+    fn flip_clamshell_docked_keeps_the_visible_panel_and_desk_lit() {
+        let open = select_outputs(["DSI-1", "DSI-2", "DP-1"], &names(&[]), false);
+        assert_eq!(open.lit, names(&["DP-1", "DSI-1"]));
+        assert_eq!(open.unlit, ["DSI-2"]);
+        assert_eq!(
+            open.policy,
+            OutputPolicy::Clamshell {
+                covered: vec!["DSI-2".to_owned()]
+            }
+        );
+
+        let closed = select_outputs(["DSI-1", "DSI-2", "DP-1"], &names(&[]), true);
+        assert_eq!(closed.lit, names(&["DP-1", "DSI-2"]));
+        assert_eq!(closed.unlit, ["DSI-1"]);
+        assert_eq!(
+            closed.policy,
+            OutputPolicy::Clamshell {
+                covered: vec!["DSI-1".to_owned()]
+            }
+        );
+    }
+
+    #[test]
+    fn flip_clamshell_lights_only_the_visible_panel_for_every_preference() {
+        let outputs = ["DSI-1", "DSI-2", "DP-1"];
+        for mask in 0..(1u8 << outputs.len()) {
+            let disabled = outputs
+                .iter()
+                .enumerate()
+                .filter(|(bit, _)| mask & (1u8 << *bit) != 0)
+                .map(|(_, name)| (*name).to_owned())
+                .collect::<BTreeSet<_>>();
+            for lid_closed in [false, true] {
+                let selection = select_outputs(outputs, &disabled, lid_closed);
+                let covered = if lid_closed { "DSI-1" } else { "DSI-2" };
+                let visible = if lid_closed { "DSI-2" } else { "DSI-1" };
+                let lit_dsi = selection
+                    .lit
+                    .iter()
+                    .filter(|name| name.starts_with("DSI-"))
+                    .count();
+                assert!(lit_dsi <= 1, "mask {mask} lid {lid_closed}: {selection:?}");
+                assert!(
+                    !selection.lit.contains(covered),
+                    "mask {mask} lid {lid_closed}: covered {covered} lit: {selection:?}"
+                );
+                if !selection.lit.contains("DP-1") {
+                    assert!(
+                        selection.lit.contains(visible),
+                        "mask {mask} lid {lid_closed}: no visible display lit: {selection:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flip_clamshell_reconcile_preserves_preferences_without_darkening_the_visible_panel() {
+        // Turning the hidden inner panel on while closed changes no saved
+        // preference, and the cover stays lit as the fallback.
+        let reconciled = reconcile_disabled_outputs(
+            &["DSI-1", "DSI-2"],
+            &names(&["DSI-2"]),
+            true,
+            |name| name == "DSI-1",
+        );
+        assert_eq!(reconciled, names(&["DSI-2"]));
+        let selection = select_outputs(["DSI-1", "DSI-2"], &reconciled, true);
+        assert_eq!(selection.lit, names(&["DSI-2"]));
+
+        // Turning the hidden cover panel on while open likewise keeps the
+        // inner panel lit and the saved preference unchanged.
+        let reconciled = reconcile_disabled_outputs(
+            &["DSI-1", "DSI-2"],
+            &names(&["DSI-1"]),
+            false,
+            |name| name == "DSI-2",
+        );
+        assert_eq!(reconciled, names(&["DSI-1"]));
+        let selection = select_outputs(["DSI-1", "DSI-2"], &reconciled, false);
+        assert_eq!(selection.lit, names(&["DSI-1"]));
     }
 }

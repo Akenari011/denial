@@ -1201,4 +1201,60 @@ mod tests {
         assert_eq!(configured[0].position, LogicalPoint::new(1_375, 1_200));
         assert_eq!(configured[1].position, LogicalPoint::new(1_375, 2_400));
     }
+
+    fn output_configuration(
+        lid_closed: bool,
+        sensor_rotation: OutputTransform,
+    ) -> RuntimeOutputConfiguration {
+        RuntimeOutputConfiguration {
+            primary_output: None,
+            positions: BTreeMap::new(),
+            modes: BTreeMap::new(),
+            scales_120: BTreeMap::new(),
+            transforms: BTreeMap::new(),
+            scrolling_layout_axes: BTreeMap::new(),
+            sensor_rotation,
+            vrr_outputs: BTreeSet::new(),
+            disabled_outputs: BTreeSet::new(),
+            lid_closed,
+        }
+    }
+
+    #[test]
+    fn closed_clamshell_cover_mirrors_sensor_rotation_only_for_dsi2() {
+        use OutputTransform::*;
+        for (sensor, cover) in [
+            (Normal, Rotate180),
+            (Rotate180, Normal),
+            (Rotate90, Rotate270),
+            (Rotate270, Rotate90),
+        ] {
+            let mut configuration = output_configuration(true, sensor);
+            assert_eq!(configuration.effective_transform("DSI-2"), cover);
+            // The inner panel stays behind the closed lid and keeps the
+            // sensor's own rotation; an open lid leaves the cover unmirrored.
+            assert_eq!(configuration.effective_transform("DSI-1"), sensor);
+            configuration.lid_closed = false;
+            assert_eq!(configuration.effective_transform("DSI-2"), sensor);
+        }
+    }
+
+    #[test]
+    fn closed_clamshell_cover_baseline_round_trips_every_sensor_rotation() {
+        use OutputTransform::*;
+        for baseline in [Normal, Rotate90, Rotate180, Rotate270] {
+            for sensor in [Normal, Rotate90, Rotate180, Rotate270] {
+                let mut configuration = output_configuration(true, sensor);
+                configuration
+                    .transforms
+                    .insert("DSI-2".to_owned(), baseline);
+                let effective = configuration.effective_transform("DSI-2");
+                assert_eq!(
+                    configuration.baseline_transform("DSI-2", effective),
+                    baseline,
+                    "baseline {baseline:?} with sensor {sensor:?} did not round trip"
+                );
+            }
+        }
+    }
 }
