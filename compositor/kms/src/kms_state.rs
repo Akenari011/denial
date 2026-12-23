@@ -205,6 +205,15 @@ impl ScanoutReconciliation<'_> {
     pub fn clear_retired(&self) -> Vec<String> {
         let mut failures = Vec::new();
         for scanout in self.retired.iter().flatten() {
+            // A forced same-CRTC surface recreate already committed the new
+            // surface on this CRTC; clearing the retired handle would turn it off.
+            if self
+                .candidate
+                .iter()
+                .any(|active| active.output.crtc == scanout.output.crtc)
+            {
+                continue;
+            }
             if let Err(error) = scanout.power_off() {
                 failures.push(format!(
                     "{} retired CRTC clear failed: {error}",

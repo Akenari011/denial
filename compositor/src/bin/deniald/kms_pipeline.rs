@@ -109,7 +109,7 @@ pub(super) fn apply_resident_mode_topology(
 
     let old_framebuffers = scanout_rollback_framebuffers(swapchain)?;
     let mut progress = HotplugProgress::default();
-    let mut reconciliation = reconcile_scanouts(drm, scanouts, restore_state, outputs, &atlas)?;
+    let mut reconciliation = reconcile_scanouts(drm, scanouts, restore_state, outputs, &atlas, false)?;
 
     for candidate in reconciliation
         .scanouts()
@@ -289,7 +289,15 @@ fn apply_hotplug_topology_inner(
     let old_framebuffers = scanout_rollback_framebuffers(swapchain)?;
     let old_snapshot = topology.snapshot();
     let mut progress = HotplugProgress::default();
-    let mut reconciliation = reconcile_scanouts(drm, scanouts, restore_state, outputs, &atlas)?;
+    let force_recreate_scanouts = std::mem::take(&mut events.force_recreate_scanouts);
+    let mut reconciliation = reconcile_scanouts(
+        drm,
+        scanouts,
+        restore_state,
+        outputs,
+        &atlas,
+        force_recreate_scanouts,
+    )?;
     let linear_render_targets = flutter_launcher.uses_offscreen_blit();
 
     let staged: Result<RenderSwapchains, Box<dyn Error>> = atlas
@@ -488,6 +496,9 @@ fn apply_hotplug_topology_inner(
             ),
         )?;
         events.install_workspace_snapshot(&mut runtime)?;
+        if events.secure_session_locked() {
+            runtime.prepare_locked_wake()?;
+        }
         if let Some(reconciliation) = window_reconciliation {
             wayland_frontend::finalize_topology_window_reconciliation(events, reconciliation);
         }
@@ -579,12 +590,31 @@ fn apply_hotplug_topology_inner(
     Ok(())
 }
 
+fn apply_force_recreate_plan(
+    mut plan: Vec<ScanoutOrigin>,
+    outputs: &[ConnectedOutput],
+    force_recreate_cover: bool,
+) -> Vec<ScanoutOrigin> {
+    if !force_recreate_cover {
+        return plan;
+    }
+    for (origin, output) in plan.iter_mut().zip(outputs) {
+        if output.name == dpms::COVER_PANEL_OUTPUT_NAME
+            && matches!(origin, ScanoutOrigin::Reuse(_))
+        {
+            *origin = ScanoutOrigin::Create;
+        }
+    }
+    plan
+}
+
 pub(super) fn reconcile_scanouts<'a>(
     drm: &mut DrmDevice,
     scanouts: &'a mut Vec<Scanout>,
     restore_state: &mut RestoreState,
     outputs: Vec<ConnectedOutput>,
     atlas: &AtlasPlan,
+    force_recreate_scanouts: bool,
 ) -> Result<ScanoutReconciliation<'a>, Box<dyn Error>> {
     let current_keys = scanouts
         .iter()
@@ -600,7 +630,11 @@ pub(super) fn reconcile_scanouts<'a>(
             crtc: u32::from(output.crtc),
         })
         .collect::<Vec<_>>();
-    let plan = plan_reconcile(&current_keys, &desired_keys)?;
+    let plan = apply_force_recreate_plan(
+        plan_reconcile(&current_keys, &desired_keys)?,
+        &outputs,
+        force_recreate_scanouts,
+    );
     let source_rects = outputs
         .iter()
         .map(|output| {
@@ -617,9 +651,14 @@ pub(super) fn reconcile_scanouts<'a>(
         match origin {
             ScanoutOrigin::Reuse(_) => {}
             ScanoutOrigin::Create => {
+                let replacing_cover_same_crtc = force_recreate_scanouts
+                    && output.name == dpms::COVER_PANEL_OUTPUT_NAME;
                 if scanouts
                     .iter()
-                    .any(|scanout| scanout.output.crtc == output.crtc)
+                    .any(|scanout| {
+                        scanout.output.crtc == output.crtc
+                            && !(replacing_cover_same_crtc && scanout.output.id == output.id)
+                    })
                 {
                     return Err(format!(
                         "{} needs CRTC reassignment; retaining the current scanout instead of dropping it before validation",
@@ -659,10 +698,16 @@ pub(super) fn reconcile_scanouts<'a>(
                     plane_properties,
                     source_rect: *source_rect,
                     original_mode,
-                    powered: scanouts
-                        .iter()
-                        .find(|scanout| scanout.output.id == output.id)
-                        .is_none_or(|scanout| scanout.powered),
+                    powered: if force_recreate_scanouts
+                        && output.name == dpms::COVER_PANEL_OUTPUT_NAME
+                    {
+                        true
+                    } else {
+                        scanouts
+                            .iter()
+                            .find(|scanout| scanout.output.id == output.id)
+                            .is_none_or(|scanout| scanout.powered)
+                    },
                     refresh_mode: None,
                     overlay: Default::default(),
                 },
@@ -868,4 +913,39 @@ pub(super) fn wait_for_page_flips(
     // queue, and it does not use this helper in steady state.
     events.completed_page_flips.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_output(id: u64, name: &str) -> ConnectedOutput {
+        let raw = std::num::NonZeroU32::new(id as u32).unwrap();
+        let crtc_raw = std::num::NonZeroU32::new(100 + id as u32).unwrap();
+        ConnectedOutput {
+            id: OutputId(id),
+            name: name.to_owned(),
+            connector: connector::Handle::from(raw),
+            crtc: crtc::Handle::from(crtc_raw),
+            mode: unsafe { std::mem::zeroed() },
+            transform: OutputTransform::Normal,
+            vrr_enabled: false,
+            default_scale_120: SCALE_BASE,
+        }
+    }
+
+    #[test]
+    fn force_recreate_plan_only_recreates_dsi2_when_enabled() {
+        let outputs = vec![dummy_output(1, "DSI-1"), dummy_output(2, "DSI-2")];
+        let plan = vec![ScanoutOrigin::Reuse(0), ScanoutOrigin::Reuse(1)];
+
+        assert_eq!(
+            apply_force_recreate_plan(plan.clone(), &outputs, false),
+            vec![ScanoutOrigin::Reuse(0), ScanoutOrigin::Reuse(1)],
+        );
+        assert_eq!(
+            apply_force_recreate_plan(plan, &outputs, true),
+            vec![ScanoutOrigin::Reuse(0), ScanoutOrigin::Create],
+        );
+    }
 }

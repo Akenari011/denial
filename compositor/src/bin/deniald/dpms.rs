@@ -3,6 +3,21 @@
 use super::kms_render::output_plane_state;
 use super::*;
 
+pub(super) const COVER_PANEL_OUTPUT_NAME: &str = "DSI-2";
+const DISABLE_COVER_WAKE_REBUILD_ENV: &str = "DENIAL_DISABLE_COVER_WAKE_REBUILD";
+
+pub(super) fn cover_wake_rebuild_enabled_from_env(value: Option<&str>) -> bool {
+    value != Some("1")
+}
+
+fn cover_wake_rebuild_enabled() -> bool {
+    cover_wake_rebuild_enabled_from_env(
+        std::env::var(DISABLE_COVER_WAKE_REBUILD_ENV)
+            .ok()
+            .as_deref(),
+    )
+}
+
 pub(super) fn collect_output_power_requests(events: &mut RuntimeState) {
     let requests = events
         .wayland
@@ -585,34 +600,58 @@ pub(super) fn apply_output_power_requests(
         }
     }
 
+    let mut rebuild_cover = false;
     if !power_on.is_empty() {
-        // Resume Flutter to build the lock UI, but KMS remains off until a
-        // frame tagged after its layout acknowledgement passes the wake gate.
-        runtime.prepare_locked_wake()?;
-        for &(output, scanout_index) in &power_on {
-            let framebuffer_index = scheduler
-                .stable_framebuffer_index(output)
-                .ok_or("DPMS wake output has no parked framebuffer")?;
-            scheduler.power_on(
-                runtime,
-                scanout_index,
-                framebuffer_index,
-                scanouts,
-                swapchain.outputs(),
-            )?;
-            scanouts[scanout_index].powered = true;
-            events.dpms_topology.note_wake(output, Instant::now());
-            events.topology_dirty = true;
-            power_changed = true;
-            events.output_control_dirty = true;
-            info!(
-                output = scanouts[scanout_index].output.name,
-                "queued a fresh frame to power on the KMS output"
-            );
+        rebuild_cover = cover_wake_rebuild_enabled()
+            && power_on.iter().any(|&(_, scanout_index)| {
+                scanouts[scanout_index].output.name == COVER_PANEL_OUTPUT_NAME
+            });
+        if rebuild_cover {
+            // Keep `scanouts[i].powered` false until `apply_hotplug_topology`
+            // recreates the surface on this inactive CRTC, so
+            // `prepare_reconfiguration()` still matches `scheduler.pipelines`
+            // and `drm.get_crtc().mode()` stays None for `ScanoutOrigin::Create`.
+            for &(output, scanout_index) in &power_on {
+                events.dpms_topology.note_wake(output, Instant::now());
+                events.topology_dirty = true;
+                power_changed = true;
+                events.output_control_dirty = true;
+                info!(
+                    output = scanouts[scanout_index].output.name,
+                    "scheduled full KMS/Flutter rebuild to wake cover output"
+                );
+            }
+            events.force_recreate_scanouts = true;
+            events.kms_reconfigure_requested = true;
+        } else {
+            // Resume Flutter to build the lock UI, but KMS remains off until a
+            // frame tagged after its layout acknowledgement passes the wake gate.
+            runtime.prepare_locked_wake()?;
+            for &(output, scanout_index) in &power_on {
+                let framebuffer_index = scheduler
+                    .stable_framebuffer_index(output)
+                    .ok_or("DPMS wake output has no parked framebuffer")?;
+                scheduler.power_on(
+                    runtime,
+                    scanout_index,
+                    framebuffer_index,
+                    scanouts,
+                    swapchain.outputs(),
+                )?;
+                scanouts[scanout_index].powered = true;
+                events.dpms_topology.note_wake(output, Instant::now());
+                events.topology_dirty = true;
+                power_changed = true;
+                events.output_control_dirty = true;
+                info!(
+                    output = scanouts[scanout_index].output.name,
+                    "queued a fresh frame to power on the KMS output"
+                );
+            }
         }
     }
 
-    runtime.set_outputs_visible(scanouts.iter().any(|scanout| scanout.powered))?;
+    runtime.set_outputs_visible(rebuild_cover || scanouts.iter().any(|scanout| scanout.powered))?;
     events.output_power_requests = deferred;
     Ok(power_changed)
 }
