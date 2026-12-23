@@ -480,6 +480,7 @@ impl Session<'_, '_> {
 
     pub(super) fn publish_completed_flutter_frames(&mut self) -> Result<(), Box<dyn Error>> {
         let Self {
+            renderer,
             flutter: runtime,
             scheduler,
             swapchain,
@@ -510,6 +511,7 @@ impl Session<'_, '_> {
             );
         });
         submit_ready_frames(
+            renderer,
             runtime,
             scheduler,
             swapchain,
@@ -546,6 +548,7 @@ impl Session<'_, '_> {
         // that submission on this wake even when no output timeline tick is due.
         if published {
             submit_ready_frames(
+                renderer,
                 runtime,
                 scheduler,
                 swapchain,
@@ -562,6 +565,7 @@ impl Session<'_, '_> {
 
     pub(super) fn schedule_next_flutter_frame(&mut self) -> Result<(), Box<dyn Error>> {
         let Self {
+            renderer,
             flutter: runtime,
             scheduler,
             swapchain,
@@ -717,6 +721,7 @@ impl Session<'_, '_> {
                     );
                 }
                 submit_ready_frames(
+                    renderer,
                     runtime,
                     scheduler,
                     swapchain,
@@ -855,6 +860,7 @@ impl Session<'_, '_> {
                 self.frame_scheduler.output_dirty(output),
             );
             submit_ready_frames(
+                self.renderer,
                 self.flutter,
                 &mut self.scheduler,
                 self.swapchain,

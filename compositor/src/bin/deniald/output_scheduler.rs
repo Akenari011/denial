@@ -16,7 +16,7 @@ use super::flutter_runtime::{
     DirectBypassBaseline, DirectBypassCandidate, FlutterRuntime, ReadyOutputFrame,
 };
 use super::frame_scheduler::{CaptureCursorDemand, FrameCursor, FrameTick, OutputFrameRequest};
-use super::kms_render::output_plane_state;
+use super::kms_render::{output_plane_state, render_blank_output_buffer};
 use super::kms_state::{OutputSwapchains, Scanout, ScanoutAllocator};
 use super::{
     DPMS_WAKE_TOPOLOGY_GRACE, PresentedOutput, RuntimeState, cpu_scheduling, render_audit_enabled,
@@ -926,8 +926,16 @@ fn idle_vrr_hold(minimum_hz: u32, refresh: Option<Duration>) -> Option<Duration>
 
 use super::kms_state::render_ahead;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WakeModesetPhase {
+    NeedsBlankSettle,
+    Settling,
+}
+
 #[derive(Debug)]
 struct WakeModeset {
+    phase: WakeModesetPhase,
+    blank_rendered: bool,
     retry_at: Instant,
     failure_started_at: Option<Instant>,
 }
@@ -941,9 +949,20 @@ struct WakeFailureDisposition {
 impl WakeModeset {
     fn new(now: Instant) -> Self {
         Self {
+            phase: WakeModesetPhase::NeedsBlankSettle,
+            blank_rendered: false,
             retry_at: now,
             failure_started_at: None,
         }
+    }
+
+    fn is_settling(&self) -> bool {
+        self.phase == WakeModesetPhase::Settling
+    }
+
+    fn mark_settling(&mut self) {
+        self.phase = WakeModesetPhase::Settling;
+        self.failure_started_at = None;
     }
 
     fn record_failure(&mut self, now: Instant) -> WakeFailureDisposition {
@@ -2824,6 +2843,7 @@ impl OutputScheduler {
 
     pub(super) fn submit_ready(
         &mut self,
+        renderer: &mut GlesRenderer,
         runtime: &FlutterRuntime,
         swapchains: &mut OutputSwapchains,
         scanout_allocator: &mut ScanoutAllocator,
@@ -2867,6 +2887,10 @@ impl OutputScheduler {
             if pipeline.powering_off
                 || pipeline.frames.in_flight.is_some()
                 || pipeline.frames.ready.is_none()
+                || pipeline
+                    .wake_modeset
+                    .as_ref()
+                    .is_some_and(WakeModeset::is_settling)
             {
                 continue;
             }
@@ -3123,6 +3147,9 @@ impl OutputScheduler {
             // Niri's DPMS ordering is the important model here: clear the CRTC
             // on power-off, then render a new frame and let that frame perform
             // the enabling modeset. Never wake by restoring the parked frame.
+            // Align with the lid-switch modeset path: perform the ALLOW_MODESET
+            // commit with a blank settle buffer first, wait for its page flip,
+            // and only then present the fresh lock frame on a normal flip.
             if let Some(wake) = pipeline.wake_modeset.as_ref() {
                 let now = Instant::now();
                 if now < wake.retry_at {
@@ -3131,6 +3158,107 @@ impl OutputScheduler {
                 let scanout = scanouts
                     .get(pipeline.scanout_index)
                     .ok_or("DPMS wake pipeline references a missing scanout")?;
+                let blank_settle = pipeline.scanning != frame_index;
+                if blank_settle {
+                    let blank_rendered = wake.blank_rendered;
+                    let pool = swapchains
+                        .for_output_mut(pipeline.output_id)
+                        .ok_or("DPMS wake output lost its native buffer pool")?;
+                    let pool_size = pool.size;
+                    let settle_index = pipeline.scanning;
+                    let blank_buffer = pool
+                        .buffers
+                        .get_mut(settle_index)
+                        .ok_or("DPMS wake settle frame exceeds its native output pool")?;
+                    let render_result = if blank_rendered {
+                        Ok(())
+                    } else {
+                        render_blank_output_buffer(renderer, blank_buffer, pool_size)
+                    };
+                    if let Err(error) = render_result {
+                        let wake = pipeline
+                            .wake_modeset
+                            .as_mut()
+                            .expect("checked DPMS wake modeset disappeared");
+                        let disposition = wake.record_failure(now);
+                        if disposition.first_failure {
+                            warn!(
+                                output = scanout.output.name,
+                                %error,
+                                retry_ms = DPMS_WAKE_RETRY_INTERVAL.as_millis(),
+                                "blank settle frame for DPMS wake failed to render"
+                            );
+                        }
+                        if disposition.recovery_required
+                            && !events.kms_presentation_recovery_requested
+                        {
+                            events.kms_presentation_recovery_requested = true;
+                            warn!(
+                                output = scanout.output.name,
+                                failed_ms = DPMS_WAKE_RECOVERY_TIMEOUT.as_millis(),
+                                "DPMS wake is requesting in-session KMS recovery"
+                            );
+                        }
+                        continue;
+                    }
+                    let blank_framebuffer = blank_buffer.framebuffer();
+                    let state = output_plane_state(scanout, blank_framebuffer, pool_size);
+                    let transition = scanout
+                        .surface
+                        .test_state([state.clone()], true)
+                        .and_then(|()| scanout.surface.commit([state], true));
+                    if let Err(error) = transition {
+                        let wake = pipeline
+                            .wake_modeset
+                            .as_mut()
+                            .expect("checked DPMS wake modeset disappeared");
+                        wake.blank_rendered = true;
+                        let disposition = wake.record_failure(now);
+                        if disposition.first_failure {
+                            warn!(
+                                output = scanout.output.name,
+                                %error,
+                                retry_ms = DPMS_WAKE_RETRY_INTERVAL.as_millis(),
+                                "blank settle DPMS wake commit is waiting for KMS"
+                            );
+                        }
+                        if disposition.recovery_required
+                            && !events.kms_presentation_recovery_requested
+                        {
+                            events.kms_presentation_recovery_requested = true;
+                            warn!(
+                                output = scanout.output.name,
+                                failed_ms = DPMS_WAKE_RECOVERY_TIMEOUT.as_millis(),
+                                "DPMS wake is requesting in-session KMS recovery"
+                            );
+                        }
+                        continue;
+                    }
+                    let wake = pipeline
+                        .wake_modeset
+                        .as_mut()
+                        .expect("checked DPMS wake modeset disappeared");
+                    wake.blank_rendered = true;
+                    wake.mark_settling();
+                    // Smithay's commit set the user's mode.
+                    if let Some(mode) = refresh
+                        .iter_mut()
+                        .find(|(id, _)| *id == pipeline.output_id)
+                        .and_then(|(_, switch)| switch.reset())
+                    {
+                        pipeline.blanking =
+                            crate::presentation_clock::mode_timing(&mode).blanking_limit;
+                        refresh_changes.push((pipeline.output_id, mode));
+                    }
+                    events.pending.insert(scanout.output.crtc);
+                    directly_submitted.push(pipeline.output_id);
+                    info!(
+                        output = scanout.output.name,
+                        framebuffer_index = settle_index,
+                        "submitted blank settle KMS frame to power on output"
+                    );
+                    continue;
+                }
                 let pool = swapchains
                     .for_output(pipeline.output_id)
                     .ok_or("DPMS wake output lost its native buffer pool")?;
@@ -3485,6 +3613,23 @@ impl OutputScheduler {
                 continue;
             };
             let pipeline = &mut self.pipelines[pipeline_index];
+            if pipeline
+                .wake_modeset
+                .as_ref()
+                .is_some_and(WakeModeset::is_settling)
+            {
+                events.pending.remove(&completion.crtc);
+                pipeline.wake_modeset = None;
+                pipeline.blanking = events
+                    .presentation_timings
+                    .get(&completion.crtc)
+                    .map(|timing| timing.blanking_limit)
+                    .unwrap_or(pipeline.blanking);
+                pipeline.last_presented_edge = Some(completion.observed_at);
+                pipeline.last_scanout_at = Instant::now();
+                pipeline.vrr_retry_at = None;
+                continue;
+            }
             let presented = match pipeline.frames.retire_completion() {
                 CompletionRetirement::Retired(frame) => frame,
                 CompletionRetirement::Deferred => {
@@ -4656,6 +4801,24 @@ mod direct_bypass_tests {
         audit.record_retained_replay();
         assert_eq!(audit.retained_replay_frames, 2);
         assert_eq!(audit.direct_bypass_frames, 0);
+    }
+
+    #[test]
+    fn wake_modeset_transitions_through_blank_settle_phase() {
+        let now = Instant::now();
+        let mut wake = WakeModeset::new(now);
+        assert!(!wake.is_settling());
+        assert!(!wake.blank_rendered);
+
+        let disposition = wake.record_failure(now);
+        assert!(disposition.first_failure);
+        assert!(!disposition.recovery_required);
+        assert!(!wake.is_settling());
+
+        wake.blank_rendered = true;
+        wake.mark_settling();
+        assert!(wake.is_settling());
+        assert!(wake.failure_started_at.is_none());
     }
 }
 

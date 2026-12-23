@@ -54,6 +54,7 @@ pub(super) fn install_ready_fence_watch(
 }
 
 pub(super) fn submit_ready_frames(
+    renderer: &mut GlesRenderer,
     runtime: &flutter_runtime::FlutterRuntime,
     scheduler: &mut output_scheduler::OutputScheduler,
     swapchain: &mut RenderSwapchains,
@@ -62,6 +63,7 @@ pub(super) fn submit_ready_frames(
     events: &mut RuntimeState,
 ) -> Result<(), Box<dyn Error>> {
     scheduler.submit_ready(
+        renderer,
         runtime,
         swapchain.outputs_mut(),
         scanout_allocator,

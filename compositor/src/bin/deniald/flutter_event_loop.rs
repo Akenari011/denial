@@ -375,6 +375,7 @@ impl Session<'_, '_> {
 
     fn drain_frames_before_reconfiguration(&mut self) -> Result<(), Box<dyn Error>> {
         let Self {
+            renderer,
             flutter,
             scheduler,
             swapchain,
@@ -393,6 +394,7 @@ impl Session<'_, '_> {
             flutter.process_input_batch(&mut events.flutter_input)?;
         }
         submit_ready_frames(
+            renderer,
             flutter,
             scheduler,
             swapchain,
