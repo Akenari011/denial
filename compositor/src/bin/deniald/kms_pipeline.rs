@@ -562,6 +562,20 @@ fn apply_hotplug_topology_inner(
     };
 
     let retired_scanouts = reconciliation.commit();
+    if force_recreate_scanouts
+        && let Some(frontend) = events.wayland.as_mut()
+    {
+        for output in cover_power_reapply_outputs(
+            scanouts
+                .iter()
+                .map(|scanout| (scanout.output.id, scanout.output.name.as_str(), scanout.powered)),
+            force_recreate_scanouts,
+        ) {
+            let announce = !events.ambient_display.refreshing(output)
+                && !events.fingerprint.exclusive_for(output);
+            frontend.output_power_applied(output, true, announce);
+        }
+    }
     *topology = staged_topology;
     events.output_control_dirty = true;
     let retired = std::mem::replace(swapchain, staged);
@@ -588,6 +602,21 @@ fn apply_hotplug_topology_inner(
         "committed hotplug scanout transaction"
     );
     Ok(())
+}
+
+fn cover_power_reapply_outputs<'a>(
+    outputs: impl IntoIterator<Item = (OutputId, &'a str, bool)>,
+    force_recreate_scanouts: bool,
+) -> Vec<OutputId> {
+    if !force_recreate_scanouts {
+        return Vec::new();
+    }
+    outputs
+        .into_iter()
+        .filter_map(|(id, name, powered)| {
+            (powered && name == dpms::COVER_PANEL_OUTPUT_NAME).then_some(id)
+        })
+        .collect()
 }
 
 fn apply_force_recreate_plan(
@@ -947,5 +976,16 @@ mod tests {
             apply_force_recreate_plan(plan, &outputs, true),
             vec![ScanoutOrigin::Reuse(0), ScanoutOrigin::Create],
         );
+    }
+
+    #[test]
+    fn cover_power_reapply_outputs_selects_only_powered_dsi2_when_forced() {
+        let candidates = [(OutputId(1), "DSI-1", true), (OutputId(2), "DSI-2", true)];
+        assert!(cover_power_reapply_outputs(candidates, false).is_empty());
+        assert_eq!(
+            cover_power_reapply_outputs(candidates, true),
+            vec![OutputId(2)],
+        );
+        assert!(cover_power_reapply_outputs([(OutputId(2), "DSI-2", false)], true).is_empty());
     }
 }
