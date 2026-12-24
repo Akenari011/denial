@@ -278,6 +278,7 @@ fn worker_is_idle_unlocked_and_failures_do_not_unlock() {
 #[test]
 fn reader_answers_only_while_the_lock_screen_offers_it() {
     let controller = controller(false);
+    lock_unpoisoned(&controller.shared.state).fingerprint_sensor = Some([0.4, 0.7, 0.2, 0.1]);
     let (started, starts) = mpsc::channel();
     let (results, result) = mpsc::channel();
     let shared = Arc::clone(&controller.shared);
@@ -288,14 +289,32 @@ fn reader_answers_only_while_the_lock_screen_offers_it() {
     controller.offer_fingerprint(false);
     controller.lock();
     starts.recv_timeout(Duration::from_secs(2)).unwrap();
-    // A typed credential cancels the armed reader and keeps it idle, also
-    // across a repeated lock.
+    // A typed credential cancels the armed UDFS reader and keeps it idle,
+    // also across a repeated lock.
     controller.offer_fingerprint(false);
     controller.lock();
     assert!(starts.recv_timeout(Duration::from_millis(100)).is_err());
     // Back on the fingerprint face the reader arms again.
     controller.offer_fingerprint(true);
     starts.recv_timeout(Duration::from_secs(2)).unwrap();
+    results.send(Verification::NoMatch).unwrap();
+    starts.recv_timeout(Duration::from_secs(2)).unwrap();
+}
+
+#[test]
+fn side_sensor_stays_armed_while_pin_face_is_shown() {
+    let controller = controller(false);
+    let (started, starts) = mpsc::channel();
+    let (results, result) = mpsc::channel();
+    let shared = Arc::clone(&controller.shared);
+    let worker =
+        thread::spawn(move || run_worker(&shared, &mut ControlledBackend { started, result }));
+    *lock_unpoisoned(&controller.fingerprint_worker) = Some(worker);
+    controller.lock();
+    starts.recv_timeout(Duration::from_secs(2)).unwrap();
+    // Side-mounted sensor (fingerprint_sensor == None) stays armed when
+    // the lock screen switches to the PIN keypad.
+    controller.offer_fingerprint(false);
     results.send(Verification::NoMatch).unwrap();
     starts.recv_timeout(Duration::from_secs(2)).unwrap();
 }
