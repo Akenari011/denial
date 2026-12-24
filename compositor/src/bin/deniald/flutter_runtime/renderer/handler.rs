@@ -588,7 +588,9 @@ impl FlutterGlHandler {
                             destroy_targets(gl, &display, &mut targets);
                             destroy_depth_stencils(gl, &mut depth_stencils);
                             raw_render.unbind()?;
-                            return Err("offscreen blit target is missing its render DMA-BUF".into());
+                            return Err(
+                                "offscreen blit target is missing its render DMA-BUF".into()
+                            );
                         };
                         // The scene matches scanout, or is half float for an HDR
                         // output whose copy encodes PQ. The allocator chose and
@@ -704,7 +706,9 @@ impl FlutterGlHandler {
                             destroy_targets(gl, &display, &mut targets);
                             destroy_depth_stencils(gl, &mut depth_stencils);
                             raw_render.unbind()?;
-                            return Err("a Flutter offscreen output framebuffer is incomplete".into());
+                            return Err(
+                                "a Flutter offscreen output framebuffer is incomplete".into()
+                            );
                         }
                     } else {
                         target.render_framebuffer = target.scanout_framebuffer;
@@ -977,11 +981,9 @@ impl FlutterGlHandler {
         };
         let mut matched = 0usize;
         let mut all_ok = true;
-        for target in self
-            .target_info
-            .iter()
-            .filter(|target| target.output_id == output_id && target.render_view_id == render_view_id)
-        {
+        for target in self.target_info.iter().filter(|target| {
+            target.output_id == output_id && target.render_view_id == render_view_id
+        }) {
             matched += 1;
             all_ok &= overlays
                 .get(target.buffer_index)
@@ -1421,10 +1423,7 @@ impl FlutterGlHandler {
         }
     }
 
-    pub(super) fn note_sampled_queued_textures(
-        &self,
-        texture_ids: impl IntoIterator<Item = i64>,
-    ) {
+    pub(super) fn note_sampled_queued_textures(&self, texture_ids: impl IntoIterator<Item = i64>) {
         let mut iter = texture_ids.into_iter().peekable();
         if iter.peek().is_none() {
             return;
@@ -1924,8 +1923,7 @@ impl FlutterGlHandler {
         if shader_blit.look_generation != look_generation {
             let lut = crate::output_color::desktop_lut();
             let texels = lut.as_deref().map(|lut| (lut.texels.as_slice(), lut.size));
-            if let Err(error) = replace_desktop_look(gl, shader_blit, texels, look_generation)
-            {
+            if let Err(error) = replace_desktop_look(gl, shader_blit, texels, look_generation) {
                 error!(
                     error = format_args!("{error:#x}"),
                     "could not upload the desktop look; showing the scene without it"
@@ -1958,11 +1956,11 @@ impl FlutterGlHandler {
             corrected: gamut.is_some(),
         };
         // The rest of the scanout buffer still shows its scene target unless
-        // the buffer is new or the color state moved since its last copy.
-        let same_state = target.copied.replace(state) == Some(state);
+        // the buffer is new, was overwritten outside this copy, or the color
+        // state moved since its last copy.
+        let area = scanout_blit_area(&mut target.copied, state, region.is_full(), &rects[..count]);
         let target = *target;
         drop(targets);
-        let area = (same_state && !region.is_full()).then(|| &rects[..count]);
         if area.is_some_and(<[_]>::is_empty) {
             return Some(Some(Vec::new()));
         }
@@ -2013,6 +2011,11 @@ impl FlutterGlHandler {
             return None;
         }
         Some(area.map(<[_]>::to_vec))
+    }
+
+    pub(in crate::flutter_runtime) fn invalidate_scanout_copies(&self) {
+        let mut targets = lock(&self.targets);
+        reset_scanout_copies(&mut targets);
     }
 
     pub(in crate::flutter_runtime) fn set_texture_apps(&self, apps: HashMap<i64, Arc<str>>) {
@@ -2689,10 +2692,7 @@ fn composer_supports_layered(composer: &stagecraft::SceneComposer) -> bool {
     // SAFETY: `device.instance` is live for the composer's lifetime and the
     // procedure name is NUL-terminated.
     let proc_fn = unsafe {
-        stagecraft::shell_instance_proc(
-            device.instance,
-            c"vkGetPhysicalDeviceProperties".as_ptr(),
-        )
+        stagecraft::shell_instance_proc(device.instance, c"vkGetPhysicalDeviceProperties".as_ptr())
     };
     let Some(proc_fn) = proc_fn else {
         return false;
@@ -2740,4 +2740,81 @@ pub(in crate::flutter_runtime) fn vm_service_uri_from_log(message: &str) -> Opti
         return None;
     }
     Some(uri)
+}
+
+fn reset_scanout_copies(targets: &mut [GlTarget]) {
+    for target in targets {
+        target.copied = None;
+    }
+}
+
+fn scanout_blit_area<'a>(
+    copied: &mut Option<CopyState>,
+    state: CopyState,
+    region_is_full: bool,
+    rects: &'a [[i32; 4]],
+) -> Option<&'a [[i32; 4]]> {
+    // Only reuse the buffer's previous scene pixels when the copy state
+    // matches and the target cache was not invalidated.
+    let same_state = copied.replace(state) == Some(state);
+    (same_state && !region_is_full).then_some(rects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target_with_copy_state(state: CopyState) -> GlTarget {
+        GlTarget {
+            output_id: OutputId(1),
+            render_view_id: RenderViewId::for_output(OutputId(1)).unwrap(),
+            configuration_generation: 1,
+            size: PixelSize::new(1224, 2912),
+            buffer_index: 0,
+            gl_backed: true,
+            scanout_image: 0,
+            render_image: 0,
+            scanout_texture: 0,
+            scanout_framebuffer: 0,
+            render_texture: 0,
+            render_framebuffer: 0,
+            gl_format: gl::RGBA8,
+            gamut: None,
+            pq_white: 0.0,
+            copied: Some(state),
+        }
+    }
+
+    #[test]
+    fn invalidated_scanout_copies_force_full_copy_over_partial_damage() {
+        let state = CopyState {
+            look_generation: 1,
+            look_texture: 0,
+            corrected: false,
+        };
+        let rects = [[0, 1520, 1208, 1392]];
+        let mut target = target_with_copy_state(state);
+
+        // With a matching cached copy state, partial damage limits the blit.
+        assert_eq!(
+            scanout_blit_area(&mut target.copied, state, false, &rects),
+            Some(&rects[..])
+        );
+        assert_eq!(target.copied, Some(state));
+
+        // After an out-of-band blank buffer overwrite invalidates the cache,
+        // the next present must copy the whole scene even on partial damage.
+        reset_scanout_copies(std::slice::from_mut(&mut target));
+        assert_eq!(target.copied, None);
+        assert_eq!(
+            scanout_blit_area(&mut target.copied, state, false, &rects),
+            None
+        );
+        // That full copy repopulates the cache for later incremental blits.
+        assert_eq!(target.copied, Some(state));
+        assert_eq!(
+            scanout_blit_area(&mut target.copied, state, false, &rects),
+            Some(&rects[..])
+        );
+    }
 }

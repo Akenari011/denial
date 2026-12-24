@@ -172,6 +172,10 @@ impl FlutterRuntime {
         self.output_rotation.is_some()
     }
 
+    pub(crate) fn invalidate_scanout_copies(&self) {
+        self.handler.invalidate_scanout_copies();
+    }
+
     /// Whether Flutter needs the next output tick: it awaits a vsync, staged
     /// texture damage, or an output rotation frame.
     pub fn wants_output_ticks(&self) -> bool {

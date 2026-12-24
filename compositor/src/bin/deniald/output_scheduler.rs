@@ -2186,7 +2186,8 @@ impl OutputScheduler {
                     .with_primary(commit.source, commit.crtc, commit.colour);
                 request.refresh(scanout.surface.device_fd().as_fd(), client_fb.handle(), None)
             } else {
-                let Some(framebuffer) = swapchains.framebuffer(pipeline.output_id, pipeline.scanning)
+                let Some(framebuffer) =
+                    swapchains.framebuffer(pipeline.output_id, pipeline.scanning)
                 else {
                     continue;
                 };
@@ -2837,8 +2838,7 @@ impl OutputScheduler {
         scanouts: &[Scanout],
     ) -> Result<(), Box<dyn Error>> {
         let output_id = request.tick.output;
-        if request.tick.presentation_target
-            != request.tick.render_deadline + request.tick.interval
+        if request.tick.presentation_target != request.tick.render_deadline + request.tick.interval
         {
             return Err("direct-bypass request timeline metadata is inconsistent".into());
         }
@@ -3676,6 +3676,11 @@ impl OutputScheduler {
                     } else {
                         render_blank_output_buffer(renderer, blank_buffer, pool_size)
                     };
+                    // The blank clear overwrote this pool's scanout target
+                    // outside Flutter's present path; drop the cached copy
+                    // state so the next present copies the full scene back
+                    // instead of only its damage rectangles.
+                    runtime.invalidate_scanout_copies();
                     if let Err(error) = render_result {
                         let wake = pipeline
                             .wake_modeset
@@ -3992,9 +3997,7 @@ impl OutputScheduler {
             let submission = match submission {
                 Ok(submission) => submission,
                 Err(error) => {
-                    if took_ready_fence
-                        && let Some(fence) = composed_render_fence.take()
-                    {
+                    if took_ready_fence && let Some(fence) = composed_render_fence.take() {
                         ready_fence.fence = Arc::into_inner(fence);
                     }
                     return Err(error.into());
@@ -4036,9 +4039,7 @@ impl OutputScheduler {
                         debug_assert!(ready_fence.fence.is_none());
                     }
                 }
-            } else if took_ready_fence
-                && let Some(fence) = composed_render_fence.take()
-            {
+            } else if took_ready_fence && let Some(fence) = composed_render_fence.take() {
                 ready_fence.fence = Arc::into_inner(fence);
             }
         }
@@ -4308,9 +4309,12 @@ impl OutputScheduler {
             }
             pipeline.last_presented_edge = Some(completion.observed_at);
             match pipeline.frames.ready.as_ref().and_then(|ready| {
-                ready_successor_replaceable(self.render_ahead, ready, completion.observed_at, || {
-                    next_tick(output_id)
-                })
+                ready_successor_replaceable(
+                    self.render_ahead,
+                    ready,
+                    completion.observed_at,
+                    || next_tick(output_id),
+                )
             }) {
                 Some(true) => {
                     let stale = pipeline
@@ -5301,7 +5305,10 @@ mod submit_lead_tests {
             .expect("insert ping");
         let events = VolitionEvents::new(ping);
         let mut wakes = 0usize;
-        let commit = CommitId { stream: 0, frame: 0 };
+        let commit = CommitId {
+            stream: 0,
+            frame: 0,
+        };
 
         // Normal Submitted does not wake the loop.
         events.report(volition::Event::Submitted {
@@ -5350,8 +5357,7 @@ mod submit_lead_tests {
         let fd = OwnedFd::from(std::fs::File::open("/dev/null").expect("open /dev/null"));
         let mut slot = ReadyFenceSlot::default();
         assert!(slot.is_available());
-        slot.claim(Some(fd), 1, 77, false)
-            .expect("claim unwatched");
+        slot.claim(Some(fd), 1, 77, false).expect("claim unwatched");
         assert!(!slot.signaled);
         assert!(!slot.watched);
         assert!(slot.fence.is_some());
@@ -5413,12 +5419,14 @@ mod direct_bypass_tests {
         assert!(pipeline_direct_bypass_eligible(base));
 
         // Direct scanout with hardware cursor already on plane -> eligible.
-        assert!(pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            cursor: FrameCursor::Plane,
-            scanning_cursor: FrameCursor::Plane,
-            hardware_cursor_wanted: true,
-            ..base
-        }));
+        assert!(pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                cursor: FrameCursor::Plane,
+                scanning_cursor: FrameCursor::Plane,
+                hardware_cursor_wanted: true,
+                ..base
+            }
+        ));
 
         // Direct scanout with static transparent overlay on screen -> eligible.
         let static_overlay = DirectOverlayContract {
@@ -5428,134 +5436,174 @@ mod direct_bypass_tests {
             key: Some(0xABCD),
             kept: true,
         };
-        assert!(pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(static_overlay),
-            overlay_on: true,
-            overlay_key: Some(0xABCD),
-            ..base
-        }));
+        assert!(pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(static_overlay),
+                overlay_on: true,
+                overlay_key: Some(0xABCD),
+                ..base
+            }
+        ));
 
         // Pipelined in-flight kept overlay frame -> eligible.
-        assert!(pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(static_overlay),
-            in_flight: Some(Some(static_overlay)),
-            overlay_on: true,
-            overlay_key: Some(0xABCD),
-            ..base
-        }));
+        assert!(pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(static_overlay),
+                in_flight: Some(Some(static_overlay)),
+                overlay_on: true,
+                overlay_key: Some(0xABCD),
+                ..base
+            }
+        ));
 
         // Non-direct output -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: None,
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: None,
+                ..base
+            }
+        ));
 
         // Composed frame in-flight -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            in_flight: Some(None),
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                in_flight: Some(None),
+                ..base
+            }
+        ));
 
         // First non-kept overlay direct frame still in-flight -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(static_overlay),
-            in_flight: Some(Some(DirectOverlayContract {
-                kept: false,
-                ..static_overlay
-            })),
-            overlay_on: true,
-            overlay_key: Some(0xABCD),
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(static_overlay),
+                in_flight: Some(Some(DirectOverlayContract {
+                    kept: false,
+                    ..static_overlay
+                })),
+                overlay_on: true,
+                overlay_key: Some(0xABCD),
+                ..base
+            }
+        ));
 
         // Opaque overlay depends on cover pixels -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(DirectOverlayContract {
-                transparent: false,
-                ..static_overlay
-            }),
-            overlay_on: true,
-            overlay_key: Some(0xABCD),
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(DirectOverlayContract {
+                    transparent: false,
+                    ..static_overlay
+                }),
+                overlay_on: true,
+                overlay_key: Some(0xABCD),
+                ..base
+            }
+        ));
 
         // Live glass above cover (key == None) -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(DirectOverlayContract {
-                key: None,
-                ..static_overlay
-            }),
-            overlay_on: true,
-            overlay_key: None,
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(DirectOverlayContract {
+                    key: None,
+                    ..static_overlay
+                }),
+                overlay_on: true,
+                overlay_key: None,
+                ..base
+            }
+        ));
 
         // Overlay turned off or key mismatch -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(static_overlay),
-            overlay_on: false,
-            overlay_key: Some(0xABCD),
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            scanning_direct: Some(static_overlay),
-            overlay_on: true,
-            overlay_key: Some(0xDEAD),
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(static_overlay),
+                overlay_on: false,
+                overlay_key: Some(0xABCD),
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                scanning_direct: Some(static_overlay),
+                overlay_on: true,
+                overlay_key: Some(0xDEAD),
+                ..base
+            }
+        ));
 
         // Software cursor, withheld cursor, or cursor-mode transition -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            cursor: FrameCursor::Image,
-            scanning_cursor: FrameCursor::Image,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            cursor: FrameCursor::Withheld,
-            scanning_cursor: FrameCursor::Withheld,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            cursor: FrameCursor::Plane,
-            scanning_cursor: FrameCursor::Absent,
-            hardware_cursor_wanted: true,
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                cursor: FrameCursor::Image,
+                scanning_cursor: FrameCursor::Image,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                cursor: FrameCursor::Withheld,
+                scanning_cursor: FrameCursor::Withheld,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                cursor: FrameCursor::Plane,
+                scanning_cursor: FrameCursor::Absent,
+                hardware_cursor_wanted: true,
+                ..base
+            }
+        ));
 
         // Planes off/disabled, power-off, wake, occupied ready slot, pending
         // refresh switch, or missing baseline -> fallback.
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            planes_on: false,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            planes_disabled: true,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            powering_off: true,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            wake_modeset: true,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            wake_frame_pending: true,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            has_ready: true,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            has_pending_refresh: true,
-            ..base
-        }));
-        assert!(!pipeline_direct_bypass_eligible(DirectBypassPipelineInputs {
-            has_baseline: false,
-            ..base
-        }));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                planes_on: false,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                planes_disabled: true,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                powering_off: true,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                wake_modeset: true,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                wake_frame_pending: true,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                has_ready: true,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                has_pending_refresh: true,
+                ..base
+            }
+        ));
+        assert!(!pipeline_direct_bypass_eligible(
+            DirectBypassPipelineInputs {
+                has_baseline: false,
+                ..base
+            }
+        ));
     }
 
     #[test]

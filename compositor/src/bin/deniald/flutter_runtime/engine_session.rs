@@ -125,8 +125,8 @@ impl PreparedFlutterRenderer {
         self.configuration.validate(expected)?;
         // No engine or callback can own this handler yet. Assign the generation
         // only at handoff, before it becomes visible to Flutter's threads.
-        let handler = Arc::get_mut(&mut self.handler)
-            .ok_or("prepared Flutter renderer is already shared")?;
+        let handler =
+            Arc::get_mut(&mut self.handler).ok_or("prepared Flutter renderer is already shared")?;
         handler.assign_generation(generation);
         handler.assign_scan_vm_service_uri(scan_vm_service_uri);
         *lock(&self.handler.completion_owner) = Arc::downgrade(&self.handler);
@@ -256,16 +256,6 @@ impl FlutterRuntime {
                 device_pixel_ratio,
             }],
         )?;
-        host.engine()
-            .send_window_metrics(&sys::FlutterWindowMetricsEvent {
-                struct_size: mem::size_of::<sys::FlutterWindowMetricsEvent>(),
-                width: atlas.pixel_size.width as usize,
-                height: atlas.pixel_size.height as usize,
-                pixel_ratio: device_pixel_ratio,
-                display_id: 0,
-                view_id: 0,
-                ..sys::FlutterWindowMetricsEvent::default()
-            })?;
         let render_outputs = render_outputs
             .into_iter()
             .map(|output| RenderOutput {
@@ -289,6 +279,19 @@ impl FlutterRuntime {
             })
             .collect::<Vec<_>>();
         host.engine().set_render_outputs(&render_outputs)?;
+        // Install the physical render-output projections before window
+        // metrics, matching reconfigure_output_geometry so asynchronously
+        // applied render outputs cannot race the initial view size.
+        host.engine()
+            .send_window_metrics(&sys::FlutterWindowMetricsEvent {
+                struct_size: mem::size_of::<sys::FlutterWindowMetricsEvent>(),
+                width: atlas.pixel_size.width as usize,
+                height: atlas.pixel_size.height as usize,
+                pixel_ratio: device_pixel_ratio,
+                display_id: 0,
+                view_id: 0,
+                ..sys::FlutterWindowMetricsEvent::default()
+            })?;
         let render_output_count = render_outputs.len();
         let frame_interval = Duration::from_secs_f64(1.0 / refresh_hz.max(1.0));
         info!(
