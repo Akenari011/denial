@@ -113,14 +113,21 @@ fn drag_request_retains_every_mime_representation() {
 }
 
 #[test]
-fn pause_suppresses_capture_but_not_flutter_clipboard_ownership() {
+fn pause_updates_live_text_without_persisting_history() {
     let manager = ClipboardManager::default();
     manager.handle_control_packet(&request(COMMAND_SET_PAUSED, |encoder| encoder.u8(1)));
-    assert!(
-        manager
-            .observe_external_selection(ClipboardOrigin::Wayland, &["text/plain".to_owned()], None,)
-            .is_none()
-    );
+    let plan = manager
+        .observe_external_selection(
+            ClipboardOrigin::Wayland,
+            &["text/plain".to_owned(), "image/png".to_owned()],
+            None,
+        )
+        .unwrap();
+    assert_eq!(plan.representations.len(), 1);
+    assert_eq!(plan.representations[0].mime_type, "text/plain");
+    manager.finish_capture(plan.epoch, "text/plain", Some(b"paused live".to_vec()));
+    assert_eq!(manager.current_text().as_deref(), Some("paused live"));
+    assert!(manager.has_strings());
     assert!(manager.lock().history.is_empty());
 
     let item_id = manager.set_text("from shell").unwrap();
@@ -243,7 +250,7 @@ fn protocol_rejects_trailing_bytes_invalid_ids_and_unknown_versions() {
 }
 
 #[test]
-fn password_manager_selections_are_never_captured() {
+fn password_manager_selections_update_live_text_without_history() {
     let manager = ClipboardManager::default();
     let pending = manager
         .observe_external_selection(
@@ -261,17 +268,23 @@ fn password_manager_selections_are_never_captured() {
         "application/x-password",
         "org.freedesktop.portal.secret",
     ] {
-        let offered = vec![
-            "text/plain;charset=utf-8".to_owned(),
-            hint.to_owned(),
-        ];
+        let offered = vec!["text/plain;charset=utf-8".to_owned(), hint.to_owned()];
+        let plan = manager
+            .observe_external_selection(ClipboardOrigin::Wayland, &offered, None)
+            .unwrap();
         assert!(
-            manager
-                .observe_external_selection(ClipboardOrigin::Wayland, &offered, None)
-                .is_none(),
-            "sensitive selection with {hint} must not be captured"
+            plan.representations
+                .iter()
+                .all(|representation| representation.mime_type == "text/plain;charset=utf-8")
+        );
+        manager.finish_capture(
+            plan.epoch,
+            "text/plain;charset=utf-8",
+            Some(b"secret text".to_vec()),
         );
         assert!(!manager.has_pending_capture());
+        assert!(manager.lock().history.is_empty());
+        assert_eq!(manager.current_text().as_deref(), Some("secret text"));
     }
 
     // Late completion for the superseded capture must also be ignored.
@@ -280,5 +293,90 @@ fn password_manager_selections_are_never_captured() {
         &pending.representations[0].mime_type,
         Some(b"stale".to_vec()),
     );
+    assert_eq!(manager.current_text().as_deref(), Some("secret text"));
     assert!(manager.lock().history.is_empty());
+}
+
+#[test]
+fn set_text_publishes_utf8_and_plain_mime_types_with_live_text() {
+    let manager = ClipboardManager::default();
+    let item_id = manager.set_text("shell dual mime").unwrap();
+    assert!(manager.has_pending_actions());
+    assert_eq!(manager.current_text().as_deref(), Some("shell dual mime"));
+
+    let actions = manager.take_actions();
+    assert!(!manager.has_pending_actions());
+    let ClipboardAction::Publish {
+        epoch, item_id: id, ..
+    } = actions[0]
+    else {
+        panic!("expected publish action");
+    };
+    assert_eq!(id, item_id);
+    assert_eq!(
+        manager.retained_mime_types(epoch, item_id).unwrap(),
+        vec!["text/plain;charset=utf-8", "text/plain"]
+    );
+    for mime in ["text/plain;charset=utf-8", "text/plain"] {
+        assert_eq!(
+            manager.retained_data(item_id, mime).unwrap().as_ref(),
+            b"shell dual mime"
+        );
+    }
+
+    manager.handle_control_packet(&request(COMMAND_CLEAR, |_| {}));
+    assert_eq!(manager.current_text(), None);
+    assert!(!manager.has_strings());
+}
+
+#[test]
+fn live_text_arrives_before_slow_image_capture_finishes() {
+    let manager = ClipboardManager::default();
+    let plan = manager
+        .observe_external_selection(
+            ClipboardOrigin::Wayland,
+            &[
+                "text/plain;charset=utf-8".to_owned(),
+                "image/png".to_owned(),
+            ],
+            None,
+        )
+        .unwrap();
+    manager.finish_capture(
+        plan.epoch,
+        "text/plain;charset=utf-8",
+        Some(b"fast text".to_vec()),
+    );
+    assert_eq!(manager.current_text().as_deref(), Some("fast text"));
+    assert!(manager.has_strings());
+    assert!(manager.has_pending_capture());
+    assert!(manager.lock().history.is_empty());
+
+    // A timed-out image must not clear or block the already-read live text.
+    manager.finish_capture(plan.epoch, "image/png", None);
+    assert!(!manager.has_pending_capture());
+    assert_eq!(manager.current_text().as_deref(), Some("fast text"));
+    assert_eq!(manager.lock().history.len(), 1);
+}
+
+#[test]
+fn external_selection_change_and_clear_sync_live_text() {
+    let manager = ClipboardManager::default();
+    capture_text(&manager, "first", ClipboardOrigin::Wayland);
+    assert_eq!(manager.current_text().as_deref(), Some("first"));
+
+    let second = manager
+        .observe_external_selection(ClipboardOrigin::Wayland, &["text/plain".to_owned()], None)
+        .unwrap();
+    assert_eq!(manager.current_text(), None);
+    manager.finish_capture(second.epoch, "text/plain", Some(b"second".to_vec()));
+    assert_eq!(manager.current_text().as_deref(), Some("second"));
+
+    assert!(
+        manager
+            .observe_external_selection(ClipboardOrigin::Wayland, &[], None)
+            .is_none()
+    );
+    assert_eq!(manager.current_text(), None);
+    assert!(!manager.has_strings());
 }

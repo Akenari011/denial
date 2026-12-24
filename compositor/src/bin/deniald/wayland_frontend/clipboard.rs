@@ -33,6 +33,7 @@ use super::super::clipboard::{
     ClipboardSelection, ClipboardSourceIdentity, MAX_TEXT_BYTES,
     is_sensitive_selection_mime_types,
 };
+use super::KeyboardFocusTarget;
 use super::input_method::input_key;
 use super::{RuntimeState, WaylandFrontend};
 
@@ -479,7 +480,12 @@ fn start_capture(state: &mut RuntimeState, owner: CaptureOwner, plan: ClipboardC
     if !state.clipboard.capture_is_current(plan.epoch) {
         return;
     }
-    for representation in plan.representations {
+    // Ask for text representations first so live_text can become available
+    // without waiting on slower image conversions.
+    let mut representations = plan.representations;
+    representations
+        .sort_by_key(|representation| u8::from(representation.mime_type.starts_with("image/")));
+    for representation in representations {
         if !state.clipboard.capture_is_current(plan.epoch) {
             break;
         }
@@ -782,6 +788,16 @@ pub(super) fn paste_into_focused_client(state: &mut RuntimeState) -> bool {
         }
         return false;
     }
+    {
+        let keyboard = state
+            .frontend()
+            .seat
+            .get_keyboard()
+            .expect("seat has no keyboard");
+        if matches!(keyboard.current_focus(), Some(KeyboardFocusTarget::Flutter)) {
+            super::focus::restore_shell_keyboard_focus(state);
+        }
+    }
     let terminal = is_focused_terminal(state.frontend());
     let delivered = send_ctrl_shortcut(state, XKB_V, terminal);
     if delivered {
@@ -798,8 +814,8 @@ fn send_ctrl_shortcut(state: &mut RuntimeState, key_code: u32, shift: bool) -> b
             InputTime::now(),
         )
     };
-    if keyboard.current_focus().is_none() {
-        debug!("shortcut injection has no focused client");
+    if !is_paste_client_focus(keyboard.current_focus().as_ref()) {
+        debug!("shortcut injection has no focused non-Flutter client surface");
         return false;
     }
     let ctrl = Keycode::new(XKB_LEFT_CTRL);
@@ -875,6 +891,13 @@ fn send_ctrl_shortcut(state: &mut RuntimeState, key_code: u32, shift: bool) -> b
         );
     }
     true
+}
+
+fn is_paste_client_focus(focus: Option<&KeyboardFocusTarget>) -> bool {
+    match focus {
+        None | Some(KeyboardFocusTarget::Flutter) => false,
+        Some(focus) => focus.wl_surface().is_some(),
+    }
 }
 
 fn start_retained_drag(state: &mut RuntimeState, item_id: u64) {
@@ -1057,5 +1080,13 @@ mod tests {
         );
         assert!(tracker.overlay_serial().is_none());
         assert!(tracker.source.is_none());
+    }
+
+    #[test]
+    fn clipboard_paste_target_excludes_missing_and_flutter_focus() {
+        assert!(!super::is_paste_client_focus(None));
+        assert!(!super::is_paste_client_focus(Some(
+            &super::KeyboardFocusTarget::Flutter
+        )));
     }
 }
