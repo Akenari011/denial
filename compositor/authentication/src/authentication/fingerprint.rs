@@ -316,11 +316,18 @@ fn classify_status(status: &str, done: bool) -> Option<Verification> {
     }
 }
 
+/// Under-display sensors (`fingerprint_sensor.is_some()`) pause while the
+/// lock screen displays the PIN keypad; side-mounted / non-UDFS sensors
+/// remain physically accessible and stay armed on the PIN face too.
+fn offer_allows_lock_scan(state: &AuthenticationState) -> bool {
+    state.fingerprint_offered || state.fingerprint_sensor.is_none()
+}
+
 fn cancelled(shared: &SharedAuthentication, epoch: u64) -> bool {
     let state = lock_unpoisoned(&shared.state);
     state.stopping
         || state.lock_epoch != epoch
-        || !state.fingerprint_offered
+        || !offer_allows_lock_scan(&state)
         || !state.fingerprint_allowed()
         || !shared.locked.load(Ordering::Acquire)
 }
@@ -341,7 +348,7 @@ fn current_mode(shared: &SharedAuthentication, state: &AuthenticationState) -> O
     }
     if shared.locked.load(Ordering::Acquire) {
         // An application's request waits for the unlock.
-        (state.fingerprint_unlock.is_none() && state.fingerprint_offered).then_some(
+        (state.fingerprint_unlock.is_none() && offer_allows_lock_scan(state)).then_some(
             if state.fingerprint_exhausted() {
                 Mode::Pin(state.lock_epoch)
             } else {
