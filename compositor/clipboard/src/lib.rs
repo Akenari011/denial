@@ -248,6 +248,8 @@ struct PendingCapture {
     epoch: u64,
     origin: ClipboardOrigin,
     source: Option<ClipboardSourceIdentity>,
+    store_in_history: bool,
+    live_text_priority: Option<u8>,
     remaining: BTreeSet<String>,
     representations: BTreeMap<String, ClipboardRepresentation>,
 }
@@ -263,6 +265,7 @@ struct ClipboardState {
     history_bytes: usize,
     current: CurrentSelection,
     managed: Option<Arc<ClipboardItem>>,
+    live_text: Option<String>,
     pending_capture: Option<PendingCapture>,
     actions: VecDeque<ClipboardAction>,
 }
@@ -279,6 +282,7 @@ impl Default for ClipboardState {
             history_bytes: 0,
             current: CurrentSelection::None,
             managed: None,
+            live_text: None,
             pending_capture: None,
             actions: VecDeque::new(),
         }
@@ -412,6 +416,7 @@ impl ClipboardManager {
         state.actions.clear();
         state.pending_capture = None;
         state.managed = None;
+        state.live_text = None;
         if offered_mime_types.is_empty() {
             state.current = CurrentSelection::None;
             state.bump_revision();
@@ -421,13 +426,24 @@ impl ClipboardManager {
             epoch,
             history_item_id: None,
         };
-        state.bump_revision();
-        if state.locked || state.paused || is_sensitive_selection(offered_mime_types) {
+        if state.locked {
+            state.bump_revision();
             return None;
         }
 
-        let representations = select_capture_representations(offered_mime_types);
+        // Paused or password-manager selections still serve live paste from
+        // memory, but their payloads must never be persisted to history. Only
+        // request text representations in that case.
+        let store_in_history = !state.paused && !is_sensitive_selection(offered_mime_types);
+        let mut representations = select_capture_representations(offered_mime_types);
+        if !store_in_history {
+            representations.retain(|representation| {
+                mime_kind(&representation.mime_type)
+                    .is_some_and(|kind| kind == ClipboardContentKind::Text)
+            });
+        }
         if representations.is_empty() {
+            state.bump_revision();
             return None;
         }
         let remaining = representations
@@ -438,9 +454,12 @@ impl ClipboardManager {
             epoch,
             origin,
             source,
+            store_in_history,
+            live_text_priority: None,
             remaining,
             representations: BTreeMap::new(),
         });
+        state.bump_revision();
         Some(ClipboardCapturePlan {
             epoch,
             representations,
@@ -458,29 +477,61 @@ impl ClipboardManager {
         self.lock().pending_capture.is_some()
     }
 
+    pub fn has_pending_actions(&self) -> bool {
+        !self.lock().actions.is_empty()
+    }
+
     pub fn finish_capture(&self, epoch: u64, mime_type: &str, data: Option<Vec<u8>>) {
         let mut state = self.lock();
-        let Some(capture) = state.pending_capture.as_mut() else {
-            return;
+        let mut live_text_changed = false;
+        let mut text_update: Option<(String, u8)> = None;
+        let finished = {
+            let Some(capture) = state.pending_capture.as_mut() else {
+                return;
+            };
+            if capture.epoch != epoch || !capture.remaining.remove(mime_type) {
+                return;
+            }
+            if let Some(data) = data
+                && let Some(representation) = validate_representation(mime_type, data)
+            {
+                if representation.kind == ClipboardContentKind::Text {
+                    let priority = representation_priority(&representation.mime_type);
+                    if capture
+                        .live_text_priority
+                        .is_none_or(|current| priority <= current)
+                        && let Ok(text) =
+                            std::str::from_utf8(&representation.data).map(str::to_owned)
+                    {
+                        text_update = Some((text, priority));
+                        capture.live_text_priority = Some(priority);
+                    }
+                }
+                capture
+                    .representations
+                    .insert(mime_type.to_owned(), representation);
+            }
+            capture.remaining.is_empty()
         };
-        if capture.epoch != epoch || !capture.remaining.remove(mime_type) {
+        if let Some((text, _)) = text_update {
+            state.live_text = Some(text);
+            live_text_changed = true;
+        }
+        if !finished {
+            if live_text_changed {
+                state.bump_revision();
+            }
             return;
         }
-        if let Some(data) = data
-            && let Some(representation) = validate_representation(mime_type, data)
-        {
-            capture
-                .representations
-                .insert(mime_type.to_owned(), representation);
-        }
-        if !capture.remaining.is_empty() {
-            return;
-        }
-        let capture = state
+        let completed = state
             .pending_capture
             .take()
             .expect("completed clipboard capture disappeared");
-        finalize_capture(&mut state, capture);
+        if completed.store_in_history {
+            finalize_capture(&mut state, completed);
+        } else if live_text_changed {
+            state.bump_revision();
+        }
     }
 
     pub fn set_text(&self, text: &str) -> Result<u64, ClipboardError> {
@@ -490,10 +541,12 @@ impl ClipboardManager {
         if text.as_bytes().contains(&0) {
             return Err(ClipboardError::Unsupported);
         }
-        let representation =
-            validate_representation("text/plain;charset=utf-8", text.as_bytes().to_vec())
-                .ok_or(ClipboardError::Unsupported)?;
-        self.set_managed_representation(representation, "Denial shell")
+        let data = text.as_bytes().to_vec();
+        let utf8 = validate_representation("text/plain;charset=utf-8", data.clone())
+            .ok_or(ClipboardError::Unsupported)?;
+        let plain =
+            validate_representation("text/plain", data).ok_or(ClipboardError::Unsupported)?;
+        self.set_managed_representation(vec![utf8, plain], "Denial shell")
     }
 
     pub fn set_image_png(&self, data: Vec<u8>) -> Result<u64, ClipboardError> {
@@ -502,12 +555,12 @@ impl ClipboardManager {
         }
         let representation =
             validate_representation("image/png", data).ok_or(ClipboardError::Unsupported)?;
-        self.set_managed_representation(representation, "Denial screenshot")
+        self.set_managed_representation(vec![representation], "Denial screenshot")
     }
 
     fn set_managed_representation(
         &self,
-        representation: ClipboardRepresentation,
+        representations: Vec<ClipboardRepresentation>,
         source_title: &str,
     ) -> Result<u64, ClipboardError> {
         let mut state = self.lock();
@@ -518,9 +571,10 @@ impl ClipboardManager {
             state.new_item_id(),
             ClipboardOrigin::Flutter,
             ClipboardSourceIdentity::bounded("denial", source_title),
-            vec![representation],
+            representations,
             false,
         ));
+        let live_text = item.text();
         let item = if state.paused {
             item
         } else {
@@ -530,6 +584,7 @@ impl ClipboardManager {
         let epoch = state.new_epoch();
         state.current = CurrentSelection::Managed { epoch, item_id };
         state.managed = Some(item);
+        state.live_text = live_text;
         state.pending_capture = None;
         state.actions.clear();
         state.actions.push_back(ClipboardAction::Publish {
@@ -545,6 +600,9 @@ impl ClipboardManager {
         let state = self.lock();
         if state.locked {
             return None;
+        }
+        if state.live_text.is_some() {
+            return state.live_text.clone();
         }
         match state.current {
             CurrentSelection::Managed { item_id, .. } => {
@@ -670,9 +728,11 @@ impl ClipboardManager {
                 .history_item(item_id)
                 .ok_or(ClipboardError::NotFound)?,
         );
+        let live_text = item.text();
         let epoch = state.new_epoch();
         state.current = CurrentSelection::Managed { epoch, item_id };
         state.managed = Some(item);
+        state.live_text = live_text;
         state.pending_capture = None;
         state.actions.clear();
         state.actions.push_back(ClipboardAction::Publish {
@@ -733,6 +793,7 @@ impl ClipboardManager {
                 let epoch = state.new_epoch();
                 state.current = CurrentSelection::None;
                 state.managed = None;
+                state.live_text = None;
                 state.actions.clear();
                 state.actions.push_back(ClipboardAction::Clear { epoch });
             }
@@ -764,6 +825,7 @@ impl ClipboardManager {
                 let epoch = state.new_epoch();
                 state.current = CurrentSelection::None;
                 state.managed = None;
+                state.live_text = None;
                 state.actions.clear();
                 state.actions.push_back(ClipboardAction::Clear { epoch });
             }
@@ -781,6 +843,7 @@ impl ClipboardManager {
             }
             CurrentSelection::None => {
                 state.managed = None;
+                state.live_text = None;
             }
         }
         state.bump_revision();
@@ -821,6 +884,7 @@ impl ClipboardManager {
 fn finalize_capture(state: &mut ClipboardState, capture: PendingCapture) {
     if state.locked
         || state.paused
+        || !capture.store_in_history
         || !matches!(
             state.current,
             CurrentSelection::External { epoch, .. } if epoch == capture.epoch
@@ -855,6 +919,7 @@ fn finalize_capture(state: &mut ClipboardState, capture: PendingCapture) {
         representations,
         false,
     );
+    let live_text = item.text();
     let item_id = if let Some(previous) = state
         .history
         .pop_front_if(|previous| previous.same_content(&item))
@@ -880,6 +945,7 @@ fn finalize_capture(state: &mut ClipboardState, capture: PendingCapture) {
     {
         *history_item_id = retained.then_some(item_id);
     }
+    state.live_text = live_text;
     state.bump_revision();
 }
 

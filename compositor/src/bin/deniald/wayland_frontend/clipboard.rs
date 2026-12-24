@@ -31,6 +31,7 @@ use super::super::clipboard::{
     ClipboardAction, ClipboardCapturePlan, ClipboardDragPayload, ClipboardOrigin,
     ClipboardSelection, ClipboardSourceIdentity,
 };
+use super::KeyboardFocusTarget;
 use super::input_method::input_key;
 use super::{RuntimeState, WaylandFrontend};
 
@@ -268,7 +269,12 @@ fn start_capture(state: &mut RuntimeState, owner: CaptureOwner, plan: ClipboardC
     if !state.clipboard.capture_is_current(plan.epoch) {
         return;
     }
-    for representation in plan.representations {
+    // Ask for text representations first so live_text can become available
+    // without waiting on slower image conversions.
+    let mut representations = plan.representations;
+    representations
+        .sort_by_key(|representation| u8::from(representation.mime_type.starts_with("image/")));
+    for representation in representations {
         if !state.clipboard.capture_is_current(plan.epoch) {
             break;
         }
@@ -503,6 +509,17 @@ fn paste_into_focused_client(state: &mut RuntimeState) {
     const XKB_LEFT_CTRL: u32 = 29 + 8;
     const XKB_V: u32 = 47 + 8;
 
+    {
+        let keyboard = state
+            .frontend()
+            .seat
+            .get_keyboard()
+            .expect("seat has no keyboard");
+        if matches!(keyboard.current_focus(), Some(KeyboardFocusTarget::Flutter)) {
+            super::focus::restore_shell_keyboard_focus(state);
+        }
+    }
+
     let (keyboard, time) = {
         let frontend = state.frontend();
         (
@@ -510,8 +527,8 @@ fn paste_into_focused_client(state: &mut RuntimeState) {
             InputTime::now(),
         )
     };
-    if keyboard.current_focus().is_none() {
-        debug!("clipboard activation has no focused client to paste into");
+    if !is_paste_client_focus(keyboard.current_focus().as_ref()) {
+        debug!("clipboard activation skipped paste without a focused non-Flutter client surface");
         return;
     }
     let ctrl = Keycode::new(XKB_LEFT_CTRL);
@@ -562,6 +579,13 @@ fn paste_into_focused_client(state: &mut RuntimeState) {
         );
     }
     debug!("pasted activated clipboard item into focused client");
+}
+
+fn is_paste_client_focus(focus: Option<&KeyboardFocusTarget>) -> bool {
+    match focus {
+        None | Some(KeyboardFocusTarget::Flutter) => false,
+        Some(focus) => focus.wl_surface().is_some(),
+    }
 }
 
 fn start_retained_drag(state: &mut RuntimeState, item_id: u64) {
@@ -667,4 +691,15 @@ fn telegram_source(source: &ClipboardSourceIdentity) -> bool {
         source.app_id.trim().to_ascii_lowercase().as_str(),
         "org.telegram.desktop" | "telegramdesktop" | "telegram-desktop"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn clipboard_paste_target_excludes_missing_and_flutter_focus() {
+        assert!(!super::is_paste_client_focus(None));
+        assert!(!super::is_paste_client_focus(Some(
+            &super::KeyboardFocusTarget::Flutter
+        )));
+    }
 }

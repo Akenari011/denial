@@ -52,10 +52,8 @@ impl HeapTrimPolicy {
     fn should_trim(&mut self, now: Instant, frames_wanted: bool, any_powered: bool) -> bool {
         let transitioned_to_dpms_off = self.any_output_powered && !any_powered;
         self.any_output_powered = any_powered;
-        let startup_due = !frames_wanted
-            && self
-                .startup_trim_at
-                .is_some_and(|trim_at| now >= trim_at);
+        let startup_due =
+            !frames_wanted && self.startup_trim_at.is_some_and(|trim_at| now >= trim_at);
         if transitioned_to_dpms_off || startup_due {
             self.startup_trim_at = None;
             true
@@ -110,7 +108,8 @@ impl BackgroundCadences {
 }
 
 fn interactive_service_work_pending(events: &RuntimeState, now: Instant) -> bool {
-    !events.plugin_actions.pending.is_empty()
+    clipboard_service_work_pending(&events.clipboard)
+        || !events.plugin_actions.pending.is_empty()
         || !events.pending_shell_actions.is_empty()
         || !events.pending_shortcut_launches.is_empty()
         || !events.window_events.pending.is_empty()
@@ -131,6 +130,10 @@ fn interactive_service_work_pending(events: &RuntimeState, now: Instant) -> bool
             .wayland
             .as_ref()
             .is_some_and(wayland_frontend::WaylandFrontend::has_shell_drop_events)
+}
+
+fn clipboard_service_work_pending(clipboard: &crate::clipboard::ClipboardManager) -> bool {
+    clipboard.has_pending_actions() || clipboard.has_pending_capture()
 }
 
 fn output_transaction_waiting(
@@ -762,6 +765,12 @@ impl Session<'_, '_> {
                 )?;
             }
             self.cancel_invalid_screenshot_selection()?;
+            // Clipboard actions queued by a Flutter platform or control packet
+            // earlier in this iteration must publish their Wayland selection
+            // before the loop can sleep on an unrelated dispatch timeout.
+            if self.events.clipboard.has_pending_actions() {
+                synchronize_clipboard(self.flutter, &mut self.events)?;
+            }
             if background_services_due {
                 synchronize_periodic_shell_services(self.flutter, &mut self.events)?;
                 if dispatch_when_background_slice_expires(
@@ -1311,10 +1320,41 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        HeapTrimPolicy, RuntimeState, STARTUP_HEAP_TRIM_DELAY, gamma_topology_changed,
-        gamma_work_pending, output_control_publication_became_dirty,
-        output_control_publication_deferred, output_transaction_waiting,
+        HeapTrimPolicy, RuntimeState, STARTUP_HEAP_TRIM_DELAY, clipboard_service_work_pending,
+        gamma_topology_changed, gamma_work_pending, interactive_service_work_pending,
+        output_control_publication_became_dirty, output_control_publication_deferred,
+        output_transaction_waiting,
     };
+
+    #[test]
+    fn clipboard_publish_and_capture_work_bypasses_background_cadence() {
+        let now = Instant::now();
+        let events = RuntimeState::default();
+        assert!(!clipboard_service_work_pending(&events.clipboard));
+
+        events.clipboard.set_text("urgent paste").unwrap();
+        assert!(clipboard_service_work_pending(&events.clipboard));
+        assert!(interactive_service_work_pending(&events, now));
+        events.clipboard.take_actions();
+        assert!(!clipboard_service_work_pending(&events.clipboard));
+
+        let plan = events
+            .clipboard
+            .observe_external_selection(
+                crate::clipboard::ClipboardOrigin::Wayland,
+                &["text/plain".to_owned()],
+                None,
+            )
+            .unwrap();
+        assert!(events.clipboard.has_pending_capture());
+        assert!(clipboard_service_work_pending(&events.clipboard));
+        assert!(interactive_service_work_pending(&events, now));
+        events
+            .clipboard
+            .finish_capture(plan.epoch, "text/plain", Some(b"ready".to_vec()));
+        assert!(!events.clipboard.has_pending_capture());
+        assert!(!clipboard_service_work_pending(&events.clipboard));
+    }
 
     #[test]
     fn gamma_gate_runs_at_initialization_and_only_for_new_work() {
