@@ -1010,35 +1010,61 @@ class StatusIconCluster extends StatelessWidget {
   return (mark: CellularMark.unavailable, level: 0);
 }
 
-class _CompactStatusLabel extends StatelessWidget {
-  const _CompactStatusLabel({
-    required this.text,
-    required this.metrics,
+/// One SIM's signal bars with a crisp mini slot badge (`1` / `2`) at the
+/// upper-left notch, above the shortest bars.
+class _SimSlotSignalGlyph extends StatelessWidget {
+  const _SimSlotSignalGlyph({
+    required this.mark,
+    required this.level,
+    required this.height,
     required this.color,
+    required this.badge,
+    required this.scale,
   });
 
-  final String text;
-  final StatusRowMetrics metrics;
+  final CellularMark mark;
+  final int level;
+  final double height;
   final Color color;
+  final String badge;
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
-    final fontSize = metrics.labelSize * 0.8;
-    return StatusCapCentred(
-      extent: metrics.iconHeight,
-      fontSize: fontSize,
-      child: Text(
-        text,
-        maxLines: 1,
-        softWrap: false,
-        style: ShellText.base.copyWith(
-          color: color,
-          fontSize: fontSize,
-          height: 1,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
+    return SizedBox(
+      width: height * _signalWidth / _grid,
+      height: height,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(
+            child: SignalGlyph(
+              mark: mark,
+              level: level,
+              height: height,
+              color: color,
+            ),
+          ),
+          PositionedDirectional(
+            start: -2.8 * scale,
+            top: -3.0 * scale,
+            child: IgnorePointer(
+              child: Text(
+                badge,
+                maxLines: 1,
+                softWrap: false,
+                textScaler: TextScaler.noScaling,
+                style: ShellText.base.copyWith(
+                  color: color,
+                  fontSize: 9 * scale,
+                  height: 1,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1077,17 +1103,37 @@ class MobileConnectivityMarks extends LiveGatedConsumerWidget {
             level: 0,
             technology: '',
             semanticState: _CellularSemanticState.unavailable,
-            primarySim: null as MobileSimState?,
-            secondarySim: null as MobileSimState?,
-            cellularWorking: false,
+            sim1: null as MobileSimState?,
+            sim2: null as MobileSimState?,
+            defaultSlot: null as int?,
             radioPowered: mobile.radioPowered,
             managerAvailable: mobile.managerAvailable,
             locked: mobile.locked,
           );
         }
         final mark = cellularMarkOf(mobile);
-        // The technology shows, before the bars, while data runs over it.
-        final technology = mobile.cellularWorking ? mobile.technology : '';
+        // Fixed slot order: SIM 1 always on the left, SIM 2 always on the
+        // right, never swapping places when the default data SIM changes.
+        MobileSimState? sim1;
+        MobileSimState? sim2;
+        if (mobile.isDualSim) {
+          sim1 = mobile.simStates.first;
+          sim2 = mobile.simStates.length > 1 ? mobile.simStates[1] : null;
+          for (final sim in mobile.simStates) {
+            if (sim.slot == 1) sim1 = sim;
+            if (sim.slot == 2) sim2 = sim;
+          }
+          if (sim2 == null || sim2.slot == sim1.slot) sim2 = null;
+        }
+        final activeSim = mobile.activeSimState;
+        // One native technology label before the bars: the default data SIM's
+        // generation while cellular data runs over it.
+        final defaultGeneration = sim1 != null
+            ? (activeSim != null && activeSim.generation.isNotEmpty
+                  ? activeSim.generation
+                  : mobile.technology)
+            : mobile.technology;
+        final technology = mobile.cellularWorking ? defaultGeneration : '';
         final semanticState = mobile.cellularWorking
             ? _CellularSemanticState.connected
             : mark.mark == CellularMark.locked
@@ -1103,9 +1149,11 @@ class MobileConnectivityMarks extends LiveGatedConsumerWidget {
           level: mark.level,
           technology: technology,
           semanticState: semanticState,
-          primarySim: mobile.isDualSim ? mobile.activeSimState : null,
-          secondarySim: mobile.isDualSim ? mobile.otherSimState : null,
-          cellularWorking: mobile.cellularWorking,
+          sim1: sim1,
+          sim2: sim2,
+          defaultSlot: sim1 != null
+              ? (activeSim?.slot ?? sim1.slot)
+              : null as int?,
           radioPowered: mobile.radioPowered,
           managerAvailable: mobile.managerAvailable,
           locked: mobile.locked,
@@ -1127,79 +1175,69 @@ class MobileConnectivityMarks extends LiveGatedConsumerWidget {
           ),
           SizedBox(width: metrics.groupGap),
         ] else if (cellular.showCellular) ...[
-          if (cellular.primarySim != null && cellular.secondarySim != null) ...
-            [
-              Builder(
-                builder: (context) {
-                  final primary = cellular.primarySim!;
-                  final secondary = cellular.secondarySim!;
-                  final primaryMark = cellularMarkOfSim(
-                    primary,
-                    radioPowered: cellular.radioPowered,
-                    managerAvailable: cellular.managerAvailable,
-                    locked: cellular.locked,
-                  );
-                  final secondaryMark = cellularMarkOfSim(
-                    secondary,
-                    radioPowered: cellular.radioPowered,
-                    managerAvailable: cellular.managerAvailable,
-                  );
-                  final primaryTech = cellular.cellularWorking
-                      ? primary.generation
-                      : '';
-                  final secondaryTech = secondary.isRegistered
-                      ? secondary.generation
-                      : '';
-                  return Semantics(
-                    excludeSemantics: true,
-                    value: primaryTech,
-                    label: 'SIM ${primary.slot}, SIM ${secondary.slot}',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (primaryTech.isNotEmpty) ...[
-                          _StatusLabel(
-                            text: primaryTech,
-                            metrics: metrics,
-                            color: foreground,
-                          ),
-                          SizedBox(width: metrics.labelGap),
-                        ],
-                        SignalGlyph(
-                          mark: primaryMark.mark,
-                          level: primaryMark.level,
-                          height: metrics.iconHeight,
+          if (cellular.sim1 != null && cellular.sim2 != null) ...[
+            Builder(
+              builder: (context) {
+                final sim1 = cellular.sim1!;
+                final sim2 = cellular.sim2!;
+                final sim1Mark = cellularMarkOfSim(
+                  sim1,
+                  radioPowered: cellular.radioPowered,
+                  managerAvailable: cellular.managerAvailable,
+                  locked: cellular.locked,
+                );
+                final sim2Mark = cellularMarkOfSim(
+                  sim2,
+                  radioPowered: cellular.radioPowered,
+                  managerAvailable: cellular.managerAvailable,
+                  locked: cellular.locked,
+                );
+                final defaultSlot = cellular.defaultSlot ?? sim1.slot;
+                // Default data SIM at 100% brightness, standby SIM at 72%.
+                final sim1Color = sim1.slot == defaultSlot
+                    ? foreground
+                    : foreground.withValues(alpha: 0.72);
+                final sim2Color = sim2.slot == defaultSlot
+                    ? foreground
+                    : foreground.withValues(alpha: 0.72);
+                return Semantics(
+                  excludeSemantics: true,
+                  value: cellular.technology,
+                  label: 'SIM ${sim1.slot}, SIM ${sim2.slot}',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (cellular.technology.isNotEmpty) ...[
+                        _StatusLabel(
+                          text: cellular.technology,
+                          metrics: metrics,
                           color: foreground,
                         ),
-                        SizedBox(width: metrics.labelGap),
-                        Opacity(
-                          opacity: 0.78,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SignalGlyph(
-                                mark: secondaryMark.mark,
-                                level: secondaryMark.level,
-                                height: metrics.iconHeight,
-                                color: foreground,
-                              ),
-                              if (secondaryTech.isNotEmpty) ...[
-                                SizedBox(width: metrics.labelGap * 0.75),
-                                _CompactStatusLabel(
-                                  text: secondaryTech,
-                                  metrics: metrics,
-                                  color: foreground,
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
+                        SizedBox(width: metrics.labelGap + 2 * scale),
                       ],
-                    ),
-                  );
-                },
-              ),
-            ]
+                      _SimSlotSignalGlyph(
+                        mark: sim1Mark.mark,
+                        level: sim1Mark.level,
+                        height: metrics.iconHeight,
+                        color: sim1Color,
+                        badge: '${sim1.slot}',
+                        scale: scale,
+                      ),
+                      SizedBox(width: metrics.labelGap * 2),
+                      _SimSlotSignalGlyph(
+                        mark: sim2Mark.mark,
+                        level: sim2Mark.level,
+                        height: metrics.iconHeight,
+                        color: sim2Color,
+                        badge: '${sim2.slot}',
+                        scale: scale,
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ]
           else
             Semantics(
               // The technology is the value, not text merged into the label.
