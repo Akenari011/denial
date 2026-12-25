@@ -735,12 +735,12 @@ class _EdgePanelSheet extends ConsumerWidget {
       shortcuts: shortcuts,
       shape: shape,
     );
-    final onCover = isCoverScreen(context, ref);
+    final coverPadding = coverOskCutoutInsets(context, ref, size);
 
     return Align(
       alignment: Alignment.bottomCenter,
       child: Padding(
-        padding: onCover ? coverCameraCutoutInsets(size) : EdgeInsets.zero,
+        padding: coverPadding,
         child: SizedBox(
           width: double.infinity,
           height: panelHeight,

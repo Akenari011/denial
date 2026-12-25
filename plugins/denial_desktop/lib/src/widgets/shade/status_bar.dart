@@ -243,10 +243,13 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
     _closedHitHeight = geometry.closedHitHeight;
     _covered = _isCovered();
     _shadeActive = _isShadeActive();
-    final coverRightInset = isCoverScreen(context, ref)
-        ? coverCameraStripWidth(screenSize)
-        : 0.0;
-    final effectiveWidth = math.max(1.0, screenSize.width - coverRightInset);
+    final coverInsets = coverStatusBarInsets(context, ref, screenSize);
+    final coverLeftInset = coverInsets.left;
+    final coverRightInset = coverInsets.right;
+    final effectiveWidth = math.max(
+      1.0,
+      screenSize.width - coverLeftInset - coverRightInset,
+    );
     final hidden = ref.watch(
       referenceShellProvider.select((state) => state.statusBarTucked),
     );
@@ -350,6 +353,7 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
                           geometry: geometry,
                           fallback: fallback,
                           sampledInks: sampledInks,
+                          leftExtraInset: coverLeftInset,
                           rightExtraInset: coverRightInset,
                         ),
                 ),
@@ -357,7 +361,7 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
             ),
             if (sampling) ...[
               PositionedDirectional(
-                start: sampleInset,
+                start: sampleInset + coverLeftInset,
                 top: geometry.topPadding,
                 width: clockSampleWidth,
                 height: ReferenceShellMetrics.statusBarHeight,
@@ -467,12 +471,14 @@ class _SampledStatusRow extends StatelessWidget {
     required this.geometry,
     required this.fallback,
     required this.sampledInks,
+    this.leftExtraInset = 0.0,
     this.rightExtraInset = 0.0,
   });
 
   final _StatusGeometry geometry;
   final Color fallback;
   final ValueListenable<_StatusSampledInks> sampledInks;
+  final double leftExtraInset;
   final double rightExtraInset;
 
   @override
@@ -485,7 +491,7 @@ class _SampledStatusRow extends StatelessWidget {
         children: [
           Positioned(
             top: geometry.collapsedTop,
-            left: _StatusGeometry.collapsedHorizontalInset,
+            left: _StatusGeometry.collapsedHorizontalInset + leftExtraInset,
             right: _StatusGeometry.collapsedHorizontalInset + rightExtraInset,
             height: _StatusGeometry.collapsedHeight,
             child: Row(
@@ -501,7 +507,7 @@ class _SampledStatusRow extends StatelessWidget {
             ),
           ),
           PositionedDirectional(
-            start: _StatusGeometry.collapsedHorizontalInset,
+            start: _StatusGeometry.collapsedHorizontalInset + leftExtraInset,
             top: geometry.clockStartTop,
             child: TweenAnimationBuilder<Color?>(
               tween: ColorTween(end: sampled.clock ?? fallback),
