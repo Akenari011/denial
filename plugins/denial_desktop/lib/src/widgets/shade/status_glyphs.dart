@@ -178,24 +178,41 @@ class _StatusLabel extends StatelessWidget {
   final StatusRowMetrics metrics;
   final Color color;
 
+  /// iOS's 5G-A mark: "5G" at the status label size and weight, then a small
+  /// capital "A" at 60% of that size, on the same baseline (not a superscript).
+  bool get _is5ga => text == '5GA';
+
   @override
   Widget build(BuildContext context) {
+    final style = ShellText.base.copyWith(
+      color: color,
+      fontSize: metrics.labelSize,
+      height: 1,
+      fontWeight: FontWeight.w700,
+      letterSpacing: 0,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
     return StatusCapCentred(
       extent: metrics.iconHeight,
       fontSize: metrics.labelSize,
-      child: Text(
-        text,
-        maxLines: 1,
-        softWrap: false,
-        style: ShellText.base.copyWith(
-          color: color,
-          fontSize: metrics.labelSize,
-          height: 1,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
+      child: _is5ga
+          ? Text.rich(
+              TextSpan(
+                children: [
+                  TextSpan(text: '5G', style: style),
+                  TextSpan(
+                    text: 'A',
+                    style: style.copyWith(
+                      fontSize: metrics.labelSize * 0.60,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              maxLines: 1,
+              softWrap: false,
+            )
+          : Text(text, maxLines: 1, softWrap: false, style: style),
     );
   }
 }

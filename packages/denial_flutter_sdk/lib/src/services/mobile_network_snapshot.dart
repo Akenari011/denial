@@ -24,8 +24,7 @@ class MobileSimState {
   bool get isRegistered => state == 'registered';
 
   /// Normalized generation label: '2G' to '5G', empty when unset or none.
-  String get generation =>
-      technology.isEmpty || technology == 'none' ? '' : technology.toUpperCase();
+  String get generation => normalizeMobileTechnology(technology);
 
   @override
   bool operator ==(Object other) =>
@@ -284,6 +283,16 @@ String mobileTechnologyFromModemManager(int flags) {
   return '';
 }
 
+/// dmail's technology text as the generation label the UI shows: '5g' -> '5G',
+/// and the NR carrier aggregation labels '5ga' / '5g-a' -> '5GA' (the status
+/// bar draws the small capital A). Empty when unset or none.
+String normalizeMobileTechnology(String technology) {
+  final lower = technology.toLowerCase();
+  if (lower == '5ga' || lower == '5g-a') return '5GA';
+  if (technology.isEmpty || lower == 'none') return '';
+  return technology.toUpperCase();
+}
+
 /// dmail's single modem and SIM both live at this path.
 const dmailPath = '/org/dmail';
 
@@ -357,9 +366,7 @@ MobileNetworkSnapshot dmailNetworkSnapshot({
     hardwareEnabled: true,
     managerAvailable: true,
     operatorName: effectiveRadio ? operatorName : '',
-    technology: !effectiveRadio || technology == 'none'
-        ? ''
-        : technology.toUpperCase(),
+    technology: effectiveRadio ? normalizeMobileTechnology(technology) : '',
     simStates: normalizedStates,
     activeSimSlot: activeSimSlot,
   );

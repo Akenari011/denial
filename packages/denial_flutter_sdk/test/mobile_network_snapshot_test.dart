@@ -407,4 +407,23 @@ void main() {
     expect(mobileTechnologyFromModemManager(1 << 14), '4G');
     expect(mobileTechnologyFromModemManager(1 << 15 | 1 << 14), '5G');
   });
+
+  test('dmail 5G-A technology labels normalize to 5GA', () {
+    expect(normalizeMobileTechnology('5g'), '5G');
+    expect(normalizeMobileTechnology('5ga'), '5GA');
+    expect(normalizeMobileTechnology('5g-a'), '5GA');
+    expect(normalizeMobileTechnology('none'), '');
+    expect(
+      dmailNetworkSnapshot(
+        state: 'registered',
+        technology: '5ga',
+        signal: 80,
+        operatorName: 'China Unicom',
+        pinRetries: 3,
+        dataEnabled: true,
+        dataState: 'connected',
+      ).technology,
+      '5GA',
+    );
+  });
 }
