@@ -127,7 +127,7 @@ pub(super) const MOBILE_HOME_INSET: u32 = 24;
 
 /// The cover panel's two cameras sit on its native left edge and occupy this
 /// share of the panel's native width. `DENIAL_COVER_CUTOUT_PCT` overrides it.
-const COVER_CAMERA_CUTOUT_PERCENT: f64 = 24.0;
+const COVER_CAMERA_CUTOUT_PERCENT: f64 = 34.0;
 /// The widest camera strip an override may request, as a percentage.
 const COVER_CAMERA_CUTOUT_MAX_PERCENT: f64 = 80.0;
 const COVER_CUTOUT_EDGE_ENV: &str = "DENIAL_COVER_CUTOUT_EDGE";
