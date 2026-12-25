@@ -440,55 +440,6 @@ fn mobile_inset_plan_projects_content_below_status_strip() {
 }
 
 #[test]
-fn mobile_cutout_plan_projects_content_beside_a_camera_strip() {
-    // A cover-panel window: a 240-pixel camera strip on the left and a
-    // 48-pixel status strip on top inside a 1000x800 logical output at 2x.
-    let content = ClientRect::new(240.0, 48.0, 760.0, 752.0).unwrap();
-    let frame = ClientRect::new(0.0, 0.0, 1000.0, 800.0).unwrap();
-    let plan = NativeWindowPlan::new_with_inset(
-        7,
-        frame,
-        Some(content),
-        2.0,
-        &[
-            surface(1, content, [1520, 1504]),
-            surface(2, content, [1520, 1504]),
-        ],
-    )
-    .unwrap();
-    assert_eq!((plan.width, plan.height), (1520, 1504));
-    assert_eq!(plan.presented_dimensions(), (2000, 1600, 2000.0, 1600.0));
-    let presentation = plan.presentation.expect("cutout presentation");
-    assert_eq!(presentation.width, 2000.0);
-    assert_eq!(presentation.height, 1600.0);
-    assert_eq!(presentation.source, [0.0, 0.0, 1520.0, 1504.0]);
-    assert_eq!(presentation.destination, [480.0, 96.0, 1520.0, 1504.0]);
-    assert_eq!(presentation.background, [0.0, 0.0, 2000.0, 96.0]);
-}
-
-#[test]
-fn mobile_cutout_plan_leaves_a_bottom_strip_clear() {
-    let content = ClientRect::new(0.0, 0.0, 1000.0, 600.0).unwrap();
-    let frame = ClientRect::new(0.0, 0.0, 1000.0, 800.0).unwrap();
-    let plan = NativeWindowPlan::new_with_inset(
-        7,
-        frame,
-        Some(content),
-        2.0,
-        &[
-            surface(1, content, [2000, 1200]),
-            surface(2, content, [2000, 1200]),
-        ],
-    )
-    .unwrap();
-    assert_eq!(plan.presented_dimensions(), (2000, 1600, 2000.0, 1600.0));
-    let presentation = plan.presentation.expect("cutout presentation");
-    assert_eq!(presentation.source, [0.0, 0.0, 2000.0, 1200.0]);
-    assert_eq!(presentation.destination, [0.0, 0.0, 2000.0, 1200.0]);
-    assert_eq!(presentation.background, [0.0; 4]);
-}
-
-#[test]
 fn allocation_and_input_limits_reject_invalid_client_geometry() {
     let plan = firefox_plan();
     let layers = [

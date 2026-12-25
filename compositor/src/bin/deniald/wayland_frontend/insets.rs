@@ -2,7 +2,6 @@
 
 use super::managed_window::ManagedWindow;
 use super::*;
-use crate::dpms::COVER_PANEL_OUTPUT_NAME;
 use smithay::reexports::wayland_server::{Client, DataInit, Dispatch, GlobalDispatch, New};
 
 pub mod protocol {
@@ -125,187 +124,18 @@ pub(super) const MOBILE_STATUS_INSET: i32 = 48;
 /// window: twice the pill's centre line (`gesturePillCentre` in the shell).
 pub(super) const MOBILE_HOME_INSET: u32 = 24;
 
-/// The cover panel's two cameras sit on its native left edge and occupy this
-/// share of the panel's native width. `DENIAL_COVER_CUTOUT_PCT` overrides it.
-const COVER_CAMERA_CUTOUT_PERCENT: f64 = 24.0;
-/// The widest camera strip an override may request, as a percentage.
-const COVER_CAMERA_CUTOUT_MAX_PERCENT: f64 = 80.0;
-const COVER_CUTOUT_EDGE_ENV: &str = "DENIAL_COVER_CUTOUT_EDGE";
-const COVER_CUTOUT_PERCENT_ENV: &str = "DENIAL_COVER_CUTOUT_PCT";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CoverCutoutEdge {
-    Left,
-    Top,
-    Right,
-    Bottom,
-}
-
-impl CoverCutoutEdge {
-    fn parse(value: &str) -> Option<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "left" => Some(Self::Left),
-            "top" => Some(Self::Top),
-            "right" => Some(Self::Right),
-            "bottom" => Some(Self::Bottom),
-            _ => None,
-        }
-    }
-}
-
-/// The logical edge of the camera strip on the cover panel. The strip is
-/// fixed to the panel's native left edge; the output transform rotates that
-/// edge into logical coordinates: `Normal` -> left, `_90` -> top, `_180` ->
-/// right, `_270` -> bottom.
-fn cover_cutout_edge_for_transform(transform: Transform) -> CoverCutoutEdge {
-    match transform {
-        Transform::Normal | Transform::Flipped180 => CoverCutoutEdge::Left,
-        Transform::_90 | Transform::Flipped90 => CoverCutoutEdge::Top,
-        Transform::_180 | Transform::Flipped => CoverCutoutEdge::Right,
-        Transform::_270 | Transform::Flipped270 => CoverCutoutEdge::Bottom,
-    }
-}
-
-fn cover_cutout_percent(override_value: Option<&str>) -> f64 {
-    override_value
-        .and_then(|value| {
-            value
-                .trim()
-                .trim_end_matches('%')
-                .parse::<f64>()
-                .ok()
-                .filter(|percent| percent.is_finite())
-        })
-        .map_or(COVER_CAMERA_CUTOUT_PERCENT, |percent| {
-            percent.clamp(0.0, COVER_CAMERA_CUTOUT_MAX_PERCENT)
-        })
-}
-
-fn cover_camera_cutout_insets_with(
-    output_name: &str,
-    logical_size: Size<i32, Logical>,
-    transform: Transform,
-    edge_override: Option<&str>,
-    percent_override: Option<&str>,
-) -> (i32, i32, i32, i32) {
-    if output_name != COVER_PANEL_OUTPUT_NAME {
-        return (0, 0, 0, 0);
-    }
-    let edge = match edge_override {
-        Some(value) if value.trim().eq_ignore_ascii_case("none") => return (0, 0, 0, 0),
-        Some(value) => CoverCutoutEdge::parse(value)
-            .unwrap_or_else(|| cover_cutout_edge_for_transform(transform)),
-        None => cover_cutout_edge_for_transform(transform),
-    };
-    if logical_size.w <= 0 || logical_size.h <= 0 {
-        return (0, 0, 0, 0);
-    }
-    let percent = cover_cutout_percent(percent_override);
-    let extent = |axis: i32| -> i32 {
-        let raw = f64::from(axis) * percent / 100.0;
-        if raw.is_finite() {
-            raw.round().clamp(0.0, f64::from(axis - 1)) as i32
-        } else {
-            0
-        }
-    };
-    match edge {
-        CoverCutoutEdge::Left => (extent(logical_size.w), 0, 0, 0),
-        CoverCutoutEdge::Top => (0, extent(logical_size.h), 0, 0),
-        CoverCutoutEdge::Right => (0, 0, extent(logical_size.w), 0),
-        CoverCutoutEdge::Bottom => (0, 0, 0, extent(logical_size.h)),
-    }
-}
-
-/// The logical `(left, top, right, bottom)` insets that reserve the cover
-/// panel's dual camera strip for ordinary mobile windows. Every other output
-/// returns zero, so the inner panel and external displays never change.
-///
-/// `DENIAL_COVER_CUTOUT_EDGE=left|top|right|bottom|none` pins the strip to a
-/// logical side for on-device calibration; unset follows the output's
-/// transform. `DENIAL_COVER_CUTOUT_PCT` changes the strip's share of that axis
-/// (default 24, matching the MIX Flip 2 cover panel).
-pub(super) fn cover_camera_cutout_insets(
-    output_name: &str,
-    logical_size: Size<i32, Logical>,
-    transform: Transform,
-) -> (i32, i32, i32, i32) {
-    let edge = std::env::var(COVER_CUTOUT_EDGE_ENV).ok();
-    let percent = std::env::var(COVER_CUTOUT_PERCENT_ENV).ok();
-    cover_camera_cutout_insets_with(
-        output_name,
-        logical_size,
-        transform,
-        edge.as_deref(),
-        percent.as_deref(),
-    )
-}
-
-/// The insets a phone window reserves inside its output: the camera strip on
-/// the cover panel and, for an ordinary window, the status strip. Each inset
-/// is clamped so the safe rectangle stays inside the output and at least 1x1.
-pub(super) fn mobile_safe_insets(
-    output_size: Size<i32, Logical>,
-    cutout: (i32, i32, i32, i32),
-    fullscreen_or_self_managed: bool,
-) -> (i32, i32, i32, i32) {
-    let (cutout_left, cutout_top, cutout_right, cutout_bottom) = cutout;
-    let status_top = if fullscreen_or_self_managed {
-        0
-    } else {
-        MOBILE_STATUS_INSET.min((output_size.h - 1).max(0))
-    };
-    let left = cutout_left.max(0).min((output_size.w - 1).max(0));
-    let right = cutout_right.max(0).min((output_size.w - left - 1).max(0));
-    let top = cutout_top
-        .max(status_top)
-        .max(0)
-        .min((output_size.h - 1).max(0));
-    let bottom = cutout_bottom.max(0).min((output_size.h - top - 1).max(0));
-    (left, top, right, bottom)
-}
-
-pub(super) fn inset_output_rectangle(
-    output: Rectangle<i32, Logical>,
-    insets: (i32, i32, i32, i32),
-) -> Rectangle<i32, Logical> {
-    let (left, top, right, bottom) = insets;
-    Rectangle::new(
-        (
-            output.loc.x.saturating_add(left),
-            output.loc.y.saturating_add(top),
-        )
-            .into(),
-        (
-            (output.size.w - left - right).max(1),
-            (output.size.h - top - bottom).max(1),
-        )
-            .into(),
-    )
-}
-
 /// What the shell's own bars cover of a phone window's surface. An ordinary
 /// window is configured below the status strip, so the bar covers none of its
 /// surface; a self-managed window covers the strip and must avoid it itself.
 /// The home pill lies over every phone window except one resized above the
-/// keyboard, which ends where the keyboard starts. A camera strip on the top
-/// or bottom edge pushes the window clear of the corresponding bar.
-fn mobile_system_insets(
-    self_managed: bool,
-    keyboard_resized: bool,
-    cutout_top: i32,
-    cutout_bottom: i32,
-) -> (u32, u32) {
+/// keyboard, which ends where the keyboard starts.
+fn mobile_system_insets(self_managed: bool, keyboard_resized: bool) -> (u32, u32) {
     let top = if self_managed {
-        (MOBILE_STATUS_INSET - cutout_top.max(0)).max(0) as u32
+        MOBILE_STATUS_INSET as u32
     } else {
         0
     };
-    let bottom = if keyboard_resized {
-        0
-    } else {
-        (MOBILE_HOME_INSET as i32 - cutout_bottom.max(0)).max(0) as u32
-    };
+    let bottom = if keyboard_resized { 0 } else { MOBILE_HOME_INSET };
     (top, bottom)
 }
 
@@ -525,11 +355,7 @@ impl WaylandFrontend {
         // A window resized above the keyboard ends where the keyboard
         // starts, so the home pill sits over the keyboard instead.
         let keyboard_resized = self.keyboard_insets.resized.as_ref() == Some(&root);
-        let cutout = self.phone_output().map_or((0, 0, 0, 0), |output| {
-            self.output_cover_cutout_insets(output)
-        });
-        let (top, bottom) =
-            mobile_system_insets(self_managed(&root), keyboard_resized, cutout.1, cutout.3);
+        let (top, bottom) = mobile_system_insets(self_managed(&root), keyboard_resized);
         (
             super::app_scale::client_length(surface, top),
             super::app_scale::client_length(surface, bottom),
@@ -779,19 +605,6 @@ impl WaylandFrontend {
         true
     }
 
-    /// The cover panel's camera strip in logical pixels for `output`; zero
-    /// for every other output.
-    pub(super) fn output_cover_cutout_insets(
-        &self,
-        output: &WaylandOutput,
-    ) -> (i32, i32, i32, i32) {
-        cover_camera_cutout_insets(
-            &output.connector,
-            output.logical_geometry.size,
-            output.output.current_transform(),
-        )
-    }
-
     pub(super) fn mobile_window_geometry(
         &self,
         window: &Window,
@@ -824,18 +637,17 @@ impl WaylandFrontend {
         if output.is_some_and(|output| self.output_is_desk(output)) {
             return None;
         }
-        let output = output.or_else(|| self.phone_output());
         let mut geometry = output
+            .or_else(|| self.phone_output())
             .map(|output| output.logical_geometry)
             .or_else(|| self.fallback_output_geometry())?;
-        let cutout = output.map_or((0, 0, 0, 0), |output| {
-            self.output_cover_cutout_insets(output)
-        });
-        let fullscreen_or_self_managed = self_managed(&root) || self.mobile_fullscreen(&root);
-        geometry = inset_output_rectangle(
-            geometry,
-            mobile_safe_insets(geometry.size, cutout, fullscreen_or_self_managed),
-        );
+        let top = if self_managed(&root) || self.mobile_fullscreen(&root) {
+            0
+        } else {
+            MOBILE_STATUS_INSET.min((geometry.size.h - 1).max(0))
+        };
+        geometry.loc.y += top;
+        geometry.size.h -= top;
         if self.keyboard_insets.resized.as_ref() == Some(&root) {
             let height = i32::try_from(self.keyboard_insets.height).unwrap_or(i32::MAX);
             geometry.size.h = geometry.size.h.saturating_sub(height).max(1);
@@ -988,16 +800,23 @@ impl WaylandFrontend {
         }
         self.configure_mobile_window(window);
     }
+
+    pub(super) fn mobile_window_inset(&self, window: &Window) -> i32 {
+        let Some(geometry) = self.mobile_window_geometry(window) else {
+            return 0;
+        };
+        self.output_for_geometry(geometry).map_or(0, |output| {
+            (geometry.loc.y - output.logical_geometry.loc.y).max(0)
+        })
+    }
 }
 
 impl WaylandFrontend {
-    /// Project the output's virtual canvas around the committed client buffer.
-    /// An ordinary phone window reserves the status strip and, on the cover
-    /// panel, the camera strip; a full-screen window reserves only the camera
-    /// strip. Single main-surface windows draw the canvas inside their
-    /// TextureLayer; multi-surface windows leave their clipped layer inputs
-    /// untouched so `NativeWindowPlan` composes the content and projects it
-    /// from the combined top-edge pixels.
+    /// Project a larger window canvas around the original client buffer. Single
+    /// main-surface windows draw the reserved strip inside their TextureLayer;
+    /// multi-surface windows leave their clipped layer inputs untouched so
+    /// `NativeWindowPlan` composes the content and projects the strip from the
+    /// combined top-edge pixels.
     pub(super) fn project_mobile_inset(
         &self,
         window: &Window,
@@ -1005,48 +824,16 @@ impl WaylandFrontend {
         layers: &mut [SurfaceLayerDescription],
         textures: &mut [ExternalTextureFrame],
     ) -> Rectangle<i32, Logical> {
-        let Some(root) = self.window_root_surface(window) else {
-            return content;
-        };
-        let in_split = self.window_in_mobile_split(window);
-        let fullscreen = self.mobile_fullscreen(&root);
-        if in_split && !fullscreen {
-            // An ordinary split tile keeps its own placement rectangle; the
-            // split stage positions it from the wire geometry.
-            return content;
-        }
-        let output = if in_split {
-            self.output_for_geometry(self.window_geometry_target(window))
-                .or_else(|| self.phone_output())
-        } else {
-            let Some(target) = self.mobile_window_geometry(window) else {
-                return content;
-            };
-            self.output_for_geometry(target)
-                .or_else(|| self.phone_output())
-        };
-        let Some(output) = output else {
-            return content;
-        };
-        let cutout = self.output_cover_cutout_insets(output);
-        let (left, top, right, bottom) = mobile_safe_insets(
-            output.logical_geometry.size,
-            cutout,
-            self_managed(&root) || fullscreen,
-        );
-        if left <= 0 && top <= 0 && right <= 0 && bottom <= 0 {
+        let top = self.mobile_window_inset(window);
+        if top <= 0 {
             return content;
         }
         let root_id = self
             .window_root_surface(window)
             .and_then(|root| self.surface_id(&root));
         let frame = Rectangle::new(
-            (content.loc.x - left, content.loc.y - top).into(),
-            (
-                content.size.w.saturating_add(left).saturating_add(right),
-                content.size.h.saturating_add(top).saturating_add(bottom),
-            )
-                .into(),
+            (content.loc.x, content.loc.y - top).into(),
+            (content.size.w, content.size.h.saturating_add(top)).into(),
         );
         // Clip ordinary children in source geometry, without adding Flutter
         // clip layers. Popups retain their own surface-tree coordinates.
@@ -1113,7 +900,11 @@ impl WaylandFrontend {
         } else {
             return content;
         };
-        let scale = output.output.current_scale().fractional_scale();
+        let scale = self
+            .output_for_geometry(self.window_geometry_target(window))
+            .map_or(1.0, |output| {
+                output.output.current_scale().fractional_scale()
+            });
         let width = (f64::from(frame.size.w) * scale).round().max(1.0);
         let height = (f64::from(frame.size.h) * scale).round().max(1.0);
         let sx = width / f64::from(frame.size.w);
