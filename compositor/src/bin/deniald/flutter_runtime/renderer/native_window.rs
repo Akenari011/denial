@@ -211,7 +211,8 @@ impl NativeWindowPlan {
     }
 
     /// Builds a plan for a window whose presented frame `frame` may extend
-    /// above its client `content` rectangle (a mobile status-bar inset).
+    /// beyond its client `content` rectangle on any edge: a mobile status strip
+    /// on top or a cover-panel camera strip on one side.
     pub(in crate::flutter_runtime) fn new_with_inset(
         window_id: u64,
         frame: ClientRect,
@@ -219,16 +220,20 @@ impl NativeWindowPlan {
         scale: f64,
         surfaces: &[SurfaceLayerDescription],
     ) -> Option<Self> {
-        let top_inset = content.filter(|content| {
-            (frame.x - content.x).abs() < 0.01
-                && (frame.width - content.width).abs() < 0.01
-                && frame.y < content.y - 0.01
-                && (frame.bottom() - content.bottom()).abs() < 0.01
+        const EPSILON: f64 = 0.01;
+        let inset = content.filter(|content| {
+            frame.x <= content.x + EPSILON
+                && frame.y <= content.y + EPSILON
+                && frame.right() >= content.right() - EPSILON
+                && frame.bottom() >= content.bottom() - EPSILON
+                && (frame.x < content.x - EPSILON
+                    || frame.y < content.y - EPSILON
+                    || frame.right() > content.right() + EPSILON
+                    || frame.bottom() > content.bottom() + EPSILON)
         });
-        let Some(content) = top_inset else {
+        let Some(content) = inset else {
             return Self::build(window_id, frame, scale, surfaces, None);
         };
-        let top = content.y - frame.y;
         let frame_width = (frame.width * scale).round();
         let frame_height = (frame.height * scale).round();
         if !frame_width.is_finite()
@@ -240,21 +245,34 @@ impl NativeWindowPlan {
         {
             return None;
         }
-        let content_width = (content.width * scale).ceil();
-        let content_height = (content.height * scale).ceil();
+        let sx = frame_width / frame.width;
         let sy = frame_height / frame.height;
-        let bg_h = (top * sy).clamp(0.0, frame_height);
-        let dest_h = (frame_height - bg_h).max(0.0);
-        if bg_h <= 0.0 || dest_h <= 0.0 {
+        let dest_x = ((content.x - frame.x) * sx).round().clamp(0.0, frame_width);
+        let dest_y = ((content.y - frame.y) * sy)
+            .round()
+            .clamp(0.0, frame_height);
+        let dest_w = ((content.width * sx).min(frame_width - dest_x)).max(0.0);
+        let dest_h = ((content.height * sy).min(frame_height - dest_y)).max(0.0);
+        if dest_w <= 0.0 || dest_h <= 0.0 {
             return Self::build(window_id, frame, scale, surfaces, None);
         }
+        let content_width = (content.width * scale).ceil();
+        let content_height = (content.height * scale).ceil();
+        // Only the top strip is filled with the content's corner texel; a
+        // camera strip on another edge stays clear for the shell behind it.
+        let bg_h = dest_y.clamp(0.0, frame_height);
+        let background = if bg_h > 0.0 {
+            [0.0, 0.0, frame_width, bg_h]
+        } else {
+            [0.0; 4]
+        };
         let presentation = ExternalTexturePresentation {
             struct_size: std::mem::size_of::<ExternalTexturePresentation>(),
             width: frame_width,
             height: frame_height,
             source: [0.0, 0.0, content_width, content_height],
-            destination: [0.0, bg_h, frame_width, dest_h],
-            background: [0.0, 0.0, frame_width, bg_h],
+            destination: [dest_x, dest_y, dest_w, dest_h],
+            background,
             background_argb: 0xff000000,
         };
         Self::build(window_id, content, scale, surfaces, Some(presentation))

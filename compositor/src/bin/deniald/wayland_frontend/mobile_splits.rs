@@ -17,7 +17,10 @@ use super::super::window_layout::{
     LayoutAxis, LayoutDirection, MAX_SPLIT_RATIO, MIN_SPLIT_RATIO, SplitTree,
 };
 use super::super::wire::{SplitDividerDescription, WindowGeometry};
-use super::insets::{MOBILE_HOME_INSET, MOBILE_STATUS_INSET, configure_mobile_toplevel};
+use super::insets::{
+    MOBILE_HOME_INSET, MOBILE_STATUS_INSET, configure_mobile_toplevel, inset_output_rectangle,
+    mobile_safe_insets,
+};
 use super::managed_window::ManagedWindow;
 use super::{WaylandFrontend, WindowGeometryAuthority};
 
@@ -117,15 +120,19 @@ fn split_direction_matches_natural_axis(
 
 pub(super) fn mobile_split_work_area_for(
     output: Rectangle<i32, Logical>,
+    cutout: (i32, i32, i32, i32),
 ) -> Rectangle<i32, Logical> {
-    let top = (MOBILE_STATUS_INSET + MOBILE_SPLIT_OUTER_INSET).min((output.size.h - 2).max(0));
-    let bottom = (MOBILE_HOME_INSET as i32 + MOBILE_SPLIT_OUTER_INSET)
+    let outer = MOBILE_SPLIT_OUTER_INSET;
+    let (cutout_left, cutout_top, cutout_right, cutout_bottom) = cutout;
+    let top = (cutout_top.max(MOBILE_STATUS_INSET) + outer).min((output.size.h - 2).max(0));
+    let bottom = (cutout_bottom.max(MOBILE_HOME_INSET as i32) + outer)
         .min((output.size.h - top - 2).max(0));
-    let side = MOBILE_SPLIT_OUTER_INSET.min(((output.size.w - 2) / 2).max(0));
+    let left = (cutout_left.max(0) + outer).min(((output.size.w - 2) / 2).max(0));
+    let right = (cutout_right.max(0) + outer).min((output.size.w - left - 2).max(0));
     Rectangle::new(
-        Point::from((output.loc.x + side, output.loc.y + top)),
+        Point::from((output.loc.x + left, output.loc.y + top)),
         Size::from((
-            (output.size.w - side * 2).max(2),
+            (output.size.w - left - right).max(2),
             (output.size.h - top - bottom).max(2),
         )),
     )
@@ -162,6 +169,12 @@ impl WaylandFrontend {
         self.phone_output()
             .map(|output| output.logical_geometry)
             .or_else(|| self.fallback_output_geometry())
+    }
+
+    fn mobile_split_output_cutout(&self) -> (i32, i32, i32, i32) {
+        self.phone_output().map_or((0, 0, 0, 0), |output| {
+            self.output_cover_cutout_insets(output)
+        })
     }
 
     fn mobile_split_eligible(&self, window: &Window) -> bool {
@@ -209,7 +222,8 @@ impl WaylandFrontend {
         let Some(output_geometry) = self.mobile_split_output_geometry() else {
             return false;
         };
-        let work_area = mobile_split_work_area_for(output_geometry);
+        let work_area =
+            mobile_split_work_area_for(output_geometry, self.mobile_split_output_cutout());
 
         // If target already belongs to a group, enforce landscape / screen-estate
         // limits before adding a 3rd+ pane.
@@ -441,7 +455,12 @@ impl WaylandFrontend {
             self.mobile_splits.dividers.clear();
             return false;
         };
-        let base_work_area = mobile_split_work_area_for(output_geometry);
+        let cutout = self.mobile_split_output_cutout();
+        let base_work_area = mobile_split_work_area_for(output_geometry, cutout);
+        let fullscreen_geometry = inset_output_rectangle(
+            output_geometry,
+            mobile_safe_insets(output_geometry.size, cutout, true),
+        );
 
         // Drop stale or desk-moved leaves first.
         let stale_roots = self
@@ -563,12 +582,12 @@ impl WaylandFrontend {
                     .is_some_and(|record| record.mobile_fullscreen);
                 if fullscreen {
                     if let Some(toplevel) = window.toplevel() {
-                        configure_mobile_toplevel(toplevel, output_geometry.size, true);
+                        configure_mobile_toplevel(toplevel, fullscreen_geometry.size, true);
                     }
-                    if self.window_geometry_target(&window) != output_geometry {
+                    if self.window_geometry_target(&window) != fullscreen_geometry {
                         self.set_window_geometry_target_with_authority(
                             &window,
-                            output_geometry,
+                            fullscreen_geometry,
                             WindowGeometryAuthority::Exact,
                         );
                         changed = true;
@@ -678,7 +697,7 @@ mod tests {
     #[test]
     fn mobile_split_work_area_reserves_status_home_and_outer_insets() {
         let output = Rectangle::new((10, 20).into(), (800, 1280).into());
-        let area = mobile_split_work_area_for(output);
+        let area = mobile_split_work_area_for(output, (0, 0, 0, 0));
         assert_eq!(area.loc.x, 10 + MOBILE_SPLIT_OUTER_INSET);
         assert_eq!(
             area.loc.y,
@@ -691,6 +710,42 @@ mod tests {
                 - i32::try_from(MOBILE_HOME_INSET).unwrap()
                 - MOBILE_SPLIT_OUTER_INSET * 2
         );
+    }
+
+    #[test]
+    fn mobile_split_work_area_avoids_the_cover_camera_strip() {
+        // Portrait cover panel: the camera strip takes the left 24% of width.
+        let output = Rectangle::new((10, 20).into(), (1000, 800).into());
+        let area = mobile_split_work_area_for(output, (240, 0, 0, 0));
+        assert_eq!(area.loc.x, 10 + 240 + MOBILE_SPLIT_OUTER_INSET);
+        assert_eq!(area.size.w, 1000 - 240 - MOBILE_SPLIT_OUTER_INSET * 2);
+        assert_eq!(
+            area.loc.y,
+            20 + MOBILE_STATUS_INSET + MOBILE_SPLIT_OUTER_INSET
+        );
+        assert_eq!(
+            area.size.h,
+            800 - MOBILE_STATUS_INSET
+                - i32::try_from(MOBILE_HOME_INSET).unwrap()
+                - MOBILE_SPLIT_OUTER_INSET * 2
+        );
+        assert!(area.loc.x >= output.loc.x && area.loc.y >= output.loc.y);
+        assert!(area.loc.x + area.size.w <= output.loc.x + output.size.w);
+        assert!(area.loc.y + area.size.h <= output.loc.y + output.size.h);
+
+        // Rotated cover panel: the strip moves to the top edge.
+        let rotated = Rectangle::new((10, 20).into(), (800, 1000).into());
+        let area = mobile_split_work_area_for(rotated, (0, 240, 0, 0));
+        assert_eq!(area.loc.y, 20 + 240 + MOBILE_SPLIT_OUTER_INSET);
+        assert_eq!(
+            area.size.h,
+            1000 - 240
+                - i32::try_from(MOBILE_HOME_INSET).unwrap()
+                - MOBILE_SPLIT_OUTER_INSET * 2
+        );
+        assert!(area.loc.x >= rotated.loc.x && area.loc.y >= rotated.loc.y);
+        assert!(area.loc.x + area.size.w <= rotated.loc.x + rotated.size.w);
+        assert!(area.loc.y + area.size.h <= rotated.loc.y + rotated.size.h);
     }
 
     #[test]

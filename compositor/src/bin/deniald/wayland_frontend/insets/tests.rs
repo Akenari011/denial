@@ -339,10 +339,205 @@ fn dialog_keeps_parent_and_receives_mobile_states_and_size() {
 #[test]
 fn system_insets_cover_only_the_bars_over_the_surface() {
     // A self-managed surface spans the status strip and must avoid it itself.
-    assert_eq!(mobile_system_insets(true, false), (48, 24));
+    assert_eq!(mobile_system_insets(true, false, 0, 0), (48, 24));
     // An ordinary window is configured below the status strip: the status bar
     // covers none of its surface, while the home pill still lies over it.
-    assert_eq!(mobile_system_insets(false, false), (0, 24));
+    assert_eq!(mobile_system_insets(false, false, 0, 0), (0, 24));
     // A window resized above the keyboard ends where the keyboard starts.
-    assert_eq!(mobile_system_insets(false, true), (0, 0));
+    assert_eq!(mobile_system_insets(false, true, 0, 0), (0, 0));
+    // A top camera strip already moves a self-managed window below the
+    // status bar, so the bar covers none of its surface.
+    assert_eq!(mobile_system_insets(true, false, 200, 0), (0, 24));
+    // A bottom camera strip moves the window above the home pill.
+    assert_eq!(mobile_system_insets(false, false, 0, 200), (0, 0));
+    assert_eq!(mobile_system_insets(true, false, 0, 200), (48, 0));
+}
+
+#[test]
+fn cover_camera_cutout_ignores_every_other_output() {
+    for name in ["DSI-1", "eDP-1", "HDMI-A-1", "DP-2", ""] {
+        for transform in [
+            Transform::Normal,
+            Transform::_90,
+            Transform::_180,
+            Transform::_270,
+        ] {
+            assert_eq!(
+                cover_camera_cutout_insets_with(
+                    name,
+                    (1000, 800).into(),
+                    transform,
+                    Some("left"),
+                    Some("30"),
+                ),
+                (0, 0, 0, 0),
+                "{name} {transform:?} must not reserve a camera strip"
+            );
+        }
+    }
+}
+
+#[test]
+fn cover_camera_cutout_follows_the_cover_panel_rotation() {
+    // The cameras sit on the panel's native left edge; the logical strip
+    // rotates left -> top -> right -> bottom for 0/90/180/270 degrees.
+    let cases = [
+        (Transform::Normal, (1000, 800), (240, 0, 0, 0)),
+        (Transform::_90, (800, 1000), (0, 240, 0, 0)),
+        (Transform::_180, (1000, 800), (0, 0, 240, 0)),
+        (Transform::_270, (800, 1000), (0, 0, 0, 240)),
+    ];
+    for (transform, size, expected) in cases {
+        assert_eq!(
+            cover_camera_cutout_insets_with(
+                COVER_PANEL_OUTPUT_NAME,
+                size.into(),
+                transform,
+                None,
+                None,
+            ),
+            expected,
+            "{transform:?} at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn cover_camera_cutout_overrides_are_bounded_and_calibratable() {
+    let size = (1000, 800).into();
+    assert_eq!(
+        cover_camera_cutout_insets_with(
+            COVER_PANEL_OUTPUT_NAME,
+            size,
+            Transform::Normal,
+            Some("right"),
+            Some("30"),
+        ),
+        (0, 0, 300, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with(
+            COVER_PANEL_OUTPUT_NAME,
+            size,
+            Transform::_90,
+            Some("none"),
+            Some("30"),
+        ),
+        (0, 0, 0, 0)
+    );
+    // Invalid values fall back to the MIX Flip 2 defaults; an oversized
+    // percentage still leaves a non-empty safe area.
+    assert_eq!(
+        cover_camera_cutout_insets_with(
+            COVER_PANEL_OUTPUT_NAME,
+            size,
+            Transform::Normal,
+            Some("sideways"),
+            Some("not-a-number"),
+        ),
+        (240, 0, 0, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with(
+            COVER_PANEL_OUTPUT_NAME,
+            size,
+            Transform::Normal,
+            Some("bottom"),
+            Some("100"),
+        ),
+        (0, 0, 0, 640)
+    );
+}
+
+#[test]
+fn cover_camera_cutout_reads_defaults_without_environment_overrides() {
+    if std::env::var_os(COVER_CUTOUT_EDGE_ENV).is_some()
+        || std::env::var_os(COVER_CUTOUT_PERCENT_ENV).is_some()
+    {
+        return;
+    }
+    assert_eq!(
+        cover_camera_cutout_insets(
+            COVER_PANEL_OUTPUT_NAME,
+            (1000, 800).into(),
+            Transform::Normal,
+        ),
+        (240, 0, 0, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets("DSI-1", (1000, 800).into(), Transform::Normal),
+        (0, 0, 0, 0)
+    );
+}
+
+#[test]
+fn cover_camera_cutout_safe_area_stays_inside_the_output() {
+    let cases = [
+        (Transform::Normal, (1000, 800), (240, 0, 0, 0)),
+        (Transform::_90, (800, 1000), (0, 240, 0, 0)),
+        (Transform::_180, (1000, 800), (0, 0, 240, 0)),
+        (Transform::_270, (800, 1000), (0, 0, 0, 240)),
+    ];
+    for (transform, size, expected_cutout) in cases {
+        let output = Rectangle::new((120, 60).into(), size.into());
+        let cutout = cover_camera_cutout_insets_with(
+            COVER_PANEL_OUTPUT_NAME,
+            output.size,
+            transform,
+            None,
+            None,
+        );
+        assert_eq!(cutout, expected_cutout);
+        for fullscreen in [false, true] {
+            let insets = mobile_safe_insets(output.size, cutout, fullscreen);
+            let safe = inset_output_rectangle(output, insets);
+            assert!(safe.size.w > 0 && safe.size.h > 0);
+            assert!(safe.loc.x >= output.loc.x && safe.loc.y >= output.loc.y);
+            assert!(safe.loc.x + safe.size.w <= output.loc.x + output.size.w);
+            assert!(safe.loc.y + safe.size.h <= output.loc.y + output.size.h);
+            // The safe area never enters the camera strip.
+            if cutout.0 > 0 {
+                assert!(safe.loc.x >= output.loc.x + cutout.0);
+            }
+            if cutout.1 > 0 {
+                assert!(safe.loc.y >= output.loc.y + cutout.1);
+            }
+            if cutout.2 > 0 {
+                assert!(safe.loc.x + safe.size.w <= output.loc.x + output.size.w - cutout.2);
+            }
+            if cutout.3 > 0 {
+                assert!(safe.loc.y + safe.size.h <= output.loc.y + output.size.h - cutout.3);
+            }
+            if !fullscreen {
+                assert!(safe.loc.y >= output.loc.y + MOBILE_STATUS_INSET.min(output.size.h - 1));
+            }
+        }
+    }
+}
+
+#[test]
+fn cover_camera_cutout_safe_area_handles_tiny_outputs() {
+    for size in [(1, 1), (10, 10), (40, 40), (100, 60)] {
+        let output = Rectangle::new((0, 0).into(), size.into());
+        for transform in [
+            Transform::Normal,
+            Transform::_90,
+            Transform::_180,
+            Transform::_270,
+        ] {
+            let cutout = cover_camera_cutout_insets_with(
+                COVER_PANEL_OUTPUT_NAME,
+                output.size,
+                transform,
+                Some("left"),
+                Some("80"),
+            );
+            let safe =
+                inset_output_rectangle(output, mobile_safe_insets(output.size, cutout, false));
+            assert!(safe.size.w >= 1 && safe.size.h >= 1);
+            assert!(safe.loc.x >= output.loc.x && safe.loc.y >= output.loc.y);
+            assert!(safe.loc.x + safe.size.w <= output.loc.x + output.size.w);
+            assert!(safe.loc.y + safe.size.h <= output.loc.y + output.size.h);
+        }
+    }
 }
