@@ -217,6 +217,11 @@ class _ReverseWirelessTileState extends ConsumerState<ReverseWirelessTile> {
       // Unreadable device node; keep the last known state below.
     }
     if (hasCtl) {
+      // The helper reports available=0 without the node; if the status call
+      // itself failed, still treat a missing node as unavailable.
+      if (!await File(_revchgDevPath).exists()) {
+        return _ReverseWirelessStatus.unavailable;
+      }
       return _ReverseWirelessStatus(
         available: true,
         active: _status.active,
@@ -256,6 +261,12 @@ class _ReverseWirelessTileState extends ConsumerState<ReverseWirelessTile> {
   _ReverseWirelessStatus? _parseStatus(String output) {
     final fields = _parseFields(output);
     if (fields == null) return null;
+    final availableFlag = fields['available'];
+    if (availableFlag == '0' ||
+        availableFlag == 'false' ||
+        availableFlag == 'no') {
+      return _ReverseWirelessStatus.unavailable;
+    }
     final state = (fields['state'] ?? fields['phase'] ?? fields['status'] ?? '')
         .trim();
     final activeFlag =
