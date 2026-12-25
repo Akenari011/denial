@@ -318,9 +318,11 @@ fn classify_status(status: &str, done: bool) -> Option<Verification> {
 
 /// Under-display sensors (`fingerprint_sensor.is_some()`) pause while the
 /// lock screen displays the PIN keypad; side-mounted / non-UDFS sensors
-/// remain physically accessible and stay armed on the PIN face too.
+/// remain physically accessible and stay armed on the PIN face too, unless
+/// too many wrong fingers exhausted fingerprint attempts.
 fn offer_allows_lock_scan(state: &AuthenticationState) -> bool {
-    state.fingerprint_offered || state.fingerprint_sensor.is_none()
+    state.fingerprint_offered
+        || (state.fingerprint_sensor.is_none() && !state.fingerprint_exhausted())
 }
 
 fn cancelled(shared: &SharedAuthentication, epoch: u64) -> bool {

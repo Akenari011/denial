@@ -168,7 +168,7 @@ impl RuntimeOutputConfiguration {
             .copied()
             .unwrap_or(OutputTransform::Normal);
         if orientation_sensor_output(name) {
-            let rotation = cover_panel_rotation(self.lid_closed, name, self.sensor_rotation);
+            let rotation = cover_panel_rotation(self.cover.lid_closed, name, self.sensor_rotation);
             baseline.rotated_by(rotation)
         } else {
             baseline
@@ -181,7 +181,7 @@ impl RuntimeOutputConfiguration {
         effective: OutputTransform,
     ) -> OutputTransform {
         if orientation_sensor_output(name) {
-            let rotation = cover_panel_rotation(self.lid_closed, name, self.sensor_rotation);
+            let rotation = cover_panel_rotation(self.cover.lid_closed, name, self.sensor_rotation);
             effective.rotated_by(rotation.inverse_rotation())
         } else {
             effective
@@ -1373,7 +1373,10 @@ mod tests {
             sensor_rotation,
             vrr_outputs: BTreeSet::new(),
             disabled_outputs: BTreeSet::new(),
-            lid_closed,
+            cover: output_policy::PanelCover {
+                lid_closed,
+                ..output_policy::PanelCover::default()
+            },
         }
     }
 
@@ -1391,7 +1394,7 @@ mod tests {
             // The inner panel stays behind the closed lid and keeps the
             // sensor's own rotation; an open lid leaves the cover unmirrored.
             assert_eq!(configuration.effective_transform("DSI-1"), sensor);
-            configuration.lid_closed = false;
+            configuration.cover.lid_closed = false;
             assert_eq!(configuration.effective_transform("DSI-2"), sensor);
         }
     }
