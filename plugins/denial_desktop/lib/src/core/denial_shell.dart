@@ -17,7 +17,6 @@ import '../desktop/desktop_pet_holds.dart';
 import '../features/mobile/mobile_rotate_button.dart';
 import '../features/mobile/mobile_selection_overlay_layer.dart';
 import '../features/mobile/mobile_system_overlay_layer.dart';
-import '../features/mobile/cover_screen_layout.dart';
 import '../state/phone_desk.dart';
 
 import 'package:denial_flutter_sdk/localization.dart';
@@ -346,7 +345,6 @@ class _ProfileScene extends StatelessWidget {
               ),
             ),
             const MobileSystemOverlayLayer(),
-            const CoverCameraZoneStatus(),
             // Before the device has a person's account, setup covers all of
             // the above; the keyboard stays over it.
             const FirstUserSetupLayer(),

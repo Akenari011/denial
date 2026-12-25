@@ -17,7 +17,6 @@ import 'sampled_ink.dart';
 import 'osk/shell_osk_host.dart';
 import '../state/input_deck.dart';
 import '../state/osk_shape.dart';
-import '../features/mobile/cover_screen_layout.dart';
 
 import 'package:denial_flutter_sdk/rendering.dart';
 import 'package:denial_flutter_sdk/effects.dart';
@@ -735,17 +734,13 @@ class _EdgePanelSheet extends ConsumerWidget {
       shortcuts: shortcuts,
       shape: shape,
     );
-    final onCover = isCoverScreen(context, ref);
 
     return Align(
       alignment: Alignment.bottomCenter,
-      child: Padding(
-        padding: onCover ? coverCameraCutoutInsets(size) : EdgeInsets.zero,
-        child: SizedBox(
-          width: double.infinity,
-          height: panelHeight,
-          child: const _EdgePanelContent(),
-        ),
+      child: SizedBox(
+        width: double.infinity,
+        height: panelHeight,
+        child: const _EdgePanelContent(),
       ),
     );
   }
