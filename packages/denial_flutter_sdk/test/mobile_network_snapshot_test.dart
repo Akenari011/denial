@@ -329,6 +329,75 @@ void main() {
       expect(off.operatorName, '');
       expect(off.simPresence, MobileSimPresence.present);
     });
+
+    test('exposes dual-SIM states and active/other slot helpers', () {
+      const sim1 = MobileSimState(
+        slot: 1,
+        state: 'registered',
+        technology: '5g',
+        signal: 80,
+        operatorName: 'China Unicom',
+        roaming: false,
+        attached: true,
+      );
+      const sim2 = MobileSimState(
+        slot: 2,
+        state: 'registered',
+        technology: '4g',
+        signal: 65,
+        operatorName: 'China Mobile',
+        roaming: false,
+        attached: true,
+      );
+      final dual = dmailNetworkSnapshot(
+        state: 'registered',
+        technology: '5g',
+        signal: 80,
+        operatorName: 'China Unicom',
+        pinRetries: 3,
+        dataEnabled: true,
+        dataState: 'connected',
+        simStates: const [sim1, sim2],
+        activeSimSlot: 1,
+      );
+      expect(dual.isDualSim, isTrue);
+      expect(dual.activeSimSlot, 1);
+      expect(dual.activeSimState?.slot, 1);
+      expect(dual.activeSimState?.generation, '5G');
+      expect(dual.otherSimState?.slot, 2);
+      expect(dual.otherSimState?.generation, '4G');
+
+      final switched = dmailNetworkSnapshot(
+        state: 'registered',
+        technology: '4g',
+        signal: 65,
+        operatorName: 'China Mobile',
+        pinRetries: 3,
+        dataEnabled: true,
+        dataState: 'connected',
+        simStates: const [sim1, sim2],
+        activeSimSlot: 2,
+      );
+      expect(switched, isNot(dual));
+      expect(switched.activeSimState?.slot, 2);
+      expect(switched.otherSimState?.slot, 1);
+
+      final radioOff = dmailNetworkSnapshot(
+        state: 'off',
+        technology: '5g',
+        signal: 80,
+        operatorName: 'China Unicom',
+        pinRetries: 3,
+        dataEnabled: true,
+        dataState: 'off',
+        radioPowered: false,
+        simStates: const [sim1, sim2],
+        activeSimSlot: 1,
+      );
+      expect(radioOff.simStates.every((s) => s.signal == 0 && s.technology == ''), isTrue);
+      expect(dual.unavailable().simStates, isEmpty);
+      expect(dual.unavailable().activeSimSlot, isNull);
+    });
   });
 
   test('ModemManager access technologies map to generations', () {

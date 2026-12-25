@@ -548,6 +548,7 @@ class QuickTile extends StatefulWidget {
     this.busy = false,
     this.onDetails,
     this.detailsExpanded,
+    this.trailing,
     this.isAction = false,
     this.semanticLabel,
   });
@@ -563,6 +564,7 @@ class QuickTile extends StatefulWidget {
   final bool busy;
   final VoidCallback? onDetails;
   final bool? detailsExpanded;
+  final Widget? trailing;
   final bool isAction;
   final String? semanticLabel;
 
@@ -756,7 +758,9 @@ class _QuickTileState extends State<QuickTile>
                 ],
               ),
             ),
-            if (widget.onDetails != null)
+            if (widget.trailing != null)
+              widget.trailing!
+            else if (widget.onDetails != null)
               _TileDetailsButton(
                 label: context.l10n.quickSettingsOpenDetails(widget.title),
                 foreground: ink.foreground,

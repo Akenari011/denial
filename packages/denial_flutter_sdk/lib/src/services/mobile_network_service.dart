@@ -14,6 +14,49 @@ const networkManagerPath = '/org/freedesktop/NetworkManager';
 const modemInterface = '$modemManagerName.Modem';
 const dmailName = 'org.dmail';
 
+/// Parses `org.dmail.Modem1.SimStates` (`a(yssysbb)`) into typed slot states.
+/// Returns an empty list when absent or malformed (e.g. older dmail versions).
+List<MobileSimState> parseDmailSimStates(DBusValue? raw) {
+  if (raw is! DBusArray) return const [];
+  final states = <MobileSimState>[];
+  for (final entry in raw.children) {
+    if (entry is! DBusStruct) continue;
+    final fields = entry.children.toList(growable: false);
+    if (fields.length != 7) continue;
+    final slot = fields[0];
+    final state = fields[1];
+    final technology = fields[2];
+    final signal = fields[3];
+    final operatorName = fields[4];
+    final roaming = fields[5];
+    final attached = fields[6];
+    if (slot is! DBusByte ||
+        state is! DBusString ||
+        technology is! DBusString ||
+        signal is! DBusByte ||
+        operatorName is! DBusString ||
+        roaming is! DBusBoolean ||
+        attached is! DBusBoolean) {
+      continue;
+    }
+    states.add(
+      MobileSimState(
+        slot: slot.value,
+        state: state.value,
+        technology: technology.value == 'none'
+            ? ''
+            : technology.value.toUpperCase(),
+        signal: signal.value.clamp(0, 100),
+        operatorName: operatorName.value,
+        roaming: roaming.value,
+        attached: attached.value,
+      ),
+    );
+  }
+  states.sort((a, b) => a.slot.compareTo(b.slot));
+  return List<MobileSimState>.unmodifiable(states);
+}
+
 final mobileNetworkServiceProvider = Provider<MobileNetworkService>((ref) {
   final service = MobileNetworkService();
   ref.onDispose(() => unawaited(service.dispose()));
@@ -176,6 +219,8 @@ class MobileNetworkService {
       previous: current.modemPath == dmailPath
           ? current.simPresence
           : MobileSimPresence.unknown,
+      simStates: parseDmailSimStates(modem['SimStates']),
+      activeSimSlot: (modem['SimSlot'] as DBusByte?)?.value,
     );
   }
 
@@ -278,6 +323,34 @@ class MobileNetworkService {
             )
             .timeout(const Duration(seconds: 25));
       }
+    } finally {
+      await refresh();
+      _mutating = false;
+    }
+  }
+
+  /// Switches dmail's active default data/SMS/voice SIM slot without tearing
+  /// down the standby subscription. Returns false when unavailable or refused.
+  Future<bool> setSimSlot(int slot) async {
+    if (slot < 1 || slot > 2) {
+      throw ArgumentError.value(slot, 'slot', 'SIM slot must be 1 or 2');
+    }
+    if (_mutating) return false;
+    _mutating = true;
+    try {
+      await refresh();
+      if (!_dmail || current.modemPath == null) return false;
+      await _object(dmailName, dmailPath)
+          .callMethod(
+            '$dmailName.Modem1',
+            'SetSimSlot',
+            [DBusByte(slot)],
+            replySignature: DBusSignature(''),
+          )
+          .timeout(const Duration(seconds: 15));
+      return true;
+    } on Object {
+      return false;
     } finally {
       await refresh();
       _mutating = false;
