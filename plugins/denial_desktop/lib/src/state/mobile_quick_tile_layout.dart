@@ -18,6 +18,8 @@ abstract final class MobileQuickTileIds {
   static const String triggerPoints = 'builtin:trigger_points';
   static const String airplaneMode = 'builtin:airplane_mode';
   static const String flashlight = 'builtin:flashlight';
+  static const String hotspot = 'builtin:hotspot';
+  static const String reverseWireless = 'builtin:reverse_wireless';
   static const String media = 'builtin:media';
   static const String saturation = 'builtin:saturation';
   static const String nightLight = 'builtin:night_light';
@@ -36,6 +38,8 @@ abstract final class MobileQuickTileIds {
     triggerPoints,
     airplaneMode,
     flashlight,
+    hotspot,
+    reverseWireless,
     media,
     saturation,
     nightLight,

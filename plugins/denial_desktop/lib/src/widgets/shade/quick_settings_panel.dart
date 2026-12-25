@@ -38,8 +38,10 @@ import 'package:denial_flutter_sdk/tokens.dart';
 import '../../color_tuning/desktop_saturation.dart';
 import '../../desktop/settings_application.dart';
 import '../connectivity/bluetooth_detail_surface.dart';
+import '../connectivity/hotspot_tile.dart';
 import '../connectivity/wifi_detail_surface.dart';
 import '../connectivity/mobile_data_tile.dart';
+import '../connectivity/reverse_wireless_tile.dart';
 import '../notification_open.dart';
 import '../session/mobile_power_menu.dart';
 
@@ -1051,6 +1053,7 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
     final flashlightAvailable = ref.watch(
       flashlightProvider.select((state) => state.available),
     );
+    final reverseWirelessAvailable = ReverseWirelessTile.isAvailable();
     final singleOutput = ref.watch(
       sceneDisplayLayoutProvider(ShellPart.of(context))
           .select((layout) => (layout?.outputs.length ?? 0) <= 1),
@@ -1128,6 +1131,13 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
         child: MobileDataTile(active: true),
       ),
     );
+    addItem(
+      const QuickSettingsGridItem(
+        id: MobileQuickTileIds.hotspot,
+        span: QuickTileSpan.wide,
+        child: HotspotTile(active: true),
+      ),
+    );
     if (hasPowerProfile) {
       addItem(
         const QuickSettingsGridItem(
@@ -1193,6 +1203,15 @@ class _QuickSettingsTilesSection extends LiveGatedConsumerWidget {
         child: _AirplaneModeQuickTile(),
       ),
     );
+    if (reverseWirelessAvailable) {
+      addItem(
+        const QuickSettingsGridItem(
+          id: MobileQuickTileIds.reverseWireless,
+          span: QuickTileSpan.square,
+          child: ReverseWirelessTile(active: true),
+        ),
+      );
+    }
     if (flashlightAvailable) {
       addItem(
         const QuickSettingsGridItem(
