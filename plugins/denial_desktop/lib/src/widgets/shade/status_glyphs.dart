@@ -1123,7 +1123,7 @@ class MobileConnectivityMarks extends LiveGatedConsumerWidget {
             if (sim.slot == 1) sim1 = sim;
             if (sim.slot == 2) sim2 = sim;
           }
-          if (sim2 == null || sim2.slot == sim1.slot) sim2 = null;
+          if (sim2 == null || sim1 == null || sim2.slot == sim1.slot) sim2 = null;
         }
         final activeSim = mobile.activeSimState;
         // One native technology label before the bars: the default data SIM's
