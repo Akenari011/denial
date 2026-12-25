@@ -382,10 +382,10 @@ fn cover_camera_cutout_follows_the_cover_panel_rotation() {
     // The cameras sit on the panel's native left edge; the logical strip
     // rotates left -> top -> right -> bottom for 0/90/180/270 degrees.
     let cases = [
-        (Transform::Normal, (1000, 800), (340, 0, 0, 0)),
-        (Transform::_90, (800, 1000), (0, 340, 0, 0)),
-        (Transform::_180, (1000, 800), (0, 0, 340, 0)),
-        (Transform::_270, (800, 1000), (0, 0, 0, 340)),
+        (Transform::Normal, (1000, 800), (240, 0, 0, 0)),
+        (Transform::_90, (800, 1000), (0, 240, 0, 0)),
+        (Transform::_180, (1000, 800), (0, 0, 240, 0)),
+        (Transform::_270, (800, 1000), (0, 0, 0, 240)),
     ];
     for (transform, size, expected) in cases {
         assert_eq!(
@@ -435,7 +435,7 @@ fn cover_camera_cutout_overrides_are_bounded_and_calibratable() {
             Some("sideways"),
             Some("not-a-number"),
         ),
-        (340, 0, 0, 0)
+        (240, 0, 0, 0)
     );
     assert_eq!(
         cover_camera_cutout_insets_with(
@@ -462,7 +462,7 @@ fn cover_camera_cutout_reads_defaults_without_environment_overrides() {
             (1000, 800).into(),
             Transform::Normal,
         ),
-        (340, 0, 0, 0)
+        (240, 0, 0, 0)
     );
     assert_eq!(
         cover_camera_cutout_insets("DSI-1", (1000, 800).into(), Transform::Normal),
@@ -473,10 +473,10 @@ fn cover_camera_cutout_reads_defaults_without_environment_overrides() {
 #[test]
 fn cover_camera_cutout_safe_area_stays_inside_the_output() {
     let cases = [
-        (Transform::Normal, (1000, 800), (340, 0, 0, 0)),
-        (Transform::_90, (800, 1000), (0, 340, 0, 0)),
-        (Transform::_180, (1000, 800), (0, 0, 340, 0)),
-        (Transform::_270, (800, 1000), (0, 0, 0, 340)),
+        (Transform::Normal, (1000, 800), (240, 0, 0, 0)),
+        (Transform::_90, (800, 1000), (0, 240, 0, 0)),
+        (Transform::_180, (1000, 800), (0, 0, 240, 0)),
+        (Transform::_270, (800, 1000), (0, 0, 0, 240)),
     ];
     for (transform, size, expected_cutout) in cases {
         let output = Rectangle::new((120, 60).into(), size.into());
