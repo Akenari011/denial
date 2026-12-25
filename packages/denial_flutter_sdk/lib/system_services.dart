@@ -83,8 +83,10 @@ export 'src/services/mobile_network_service.dart'
         MobileNetworkService,
         MobileNetworkSnapshot,
         MobileSimPresence,
+        MobileSimState,
         mobileNetworkProvider,
-        mobileNetworkServiceProvider;
+        mobileNetworkServiceProvider,
+        parseDmailSimStates;
 export 'src/services/network_backend.dart'
     show
         NetworkConnectivityStatus,

@@ -858,6 +858,59 @@ class StatusIconCluster extends StatelessWidget {
   return (mark: CellularMark.unavailable, level: 0);
 }
 
+/// The cellular mark for one SIM slot state, and its lit bars.
+({CellularMark mark, int level}) cellularMarkOfSim(
+  MobileSimState sim, {
+  required bool radioPowered,
+  required bool managerAvailable,
+  bool locked = false,
+}) {
+  if (radioPowered && sim.isRegistered && !locked) {
+    return (mark: CellularMark.bars, level: SignalGlyph.levelOf(sim.signal));
+  }
+  if (locked) {
+    return (mark: CellularMark.locked, level: 0);
+  }
+  if (managerAvailable && radioPowered) {
+    return (mark: CellularMark.noService, level: 0);
+  }
+  return (mark: CellularMark.unavailable, level: 0);
+}
+
+class _CompactStatusLabel extends StatelessWidget {
+  const _CompactStatusLabel({
+    required this.text,
+    required this.metrics,
+    required this.color,
+  });
+
+  final String text;
+  final StatusRowMetrics metrics;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    final fontSize = metrics.labelSize * 0.8;
+    return StatusCapCentred(
+      extent: metrics.iconHeight,
+      fontSize: fontSize,
+      child: Text(
+        text,
+        maxLines: 1,
+        softWrap: false,
+        style: ShellText.base.copyWith(
+          color: color,
+          fontSize: fontSize,
+          height: 1,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 0,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+  }
+}
+
 enum _CellularSemanticState { connected, locked, unavailable, disconnected }
 
 class MobileConnectivityMarks extends ConsumerWidget {
@@ -891,6 +944,12 @@ class MobileConnectivityMarks extends ConsumerWidget {
             level: 0,
             technology: '',
             semanticState: _CellularSemanticState.unavailable,
+            primarySim: null as MobileSimState?,
+            secondarySim: null as MobileSimState?,
+            cellularWorking: false,
+            radioPowered: mobile.radioPowered,
+            managerAvailable: mobile.managerAvailable,
+            locked: mobile.locked,
           );
         }
         final mark = cellularMarkOf(mobile);
@@ -911,6 +970,12 @@ class MobileConnectivityMarks extends ConsumerWidget {
           level: mark.level,
           technology: technology,
           semanticState: semanticState,
+          primarySim: mobile.isDualSim ? mobile.activeSimState : null,
+          secondarySim: mobile.isDualSim ? mobile.otherSimState : null,
+          cellularWorking: mobile.cellularWorking,
+          radioPowered: mobile.radioPowered,
+          managerAvailable: mobile.managerAvailable,
+          locked: mobile.locked,
         );
       }),
     );
@@ -929,38 +994,112 @@ class MobileConnectivityMarks extends ConsumerWidget {
           ),
           SizedBox(width: metrics.groupGap),
         ] else if (cellular.showCellular) ...[
-          Semantics(
-            // The technology is the value, not text merged into the label.
-            excludeSemantics: true,
-            value: cellular.technology,
-            label: switch (cellular.semanticState) {
-              _CellularSemanticState.connected => context.l10n.mobileConnected,
-              _CellularSemanticState.locked => context.l10n.simLocked,
-              _CellularSemanticState.unavailable =>
-                context.l10n.mobileUnavailable,
-              _CellularSemanticState.disconnected =>
-                context.l10n.mobileDisconnected,
-            },
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (cellular.technology.isNotEmpty) ...[
-                  _StatusLabel(
-                    text: cellular.technology,
-                    metrics: metrics,
+          if (cellular.primarySim != null && cellular.secondarySim != null) ...
+            [
+              Builder(
+                builder: (context) {
+                  final primary = cellular.primarySim!;
+                  final secondary = cellular.secondarySim!;
+                  final primaryMark = cellularMarkOfSim(
+                    primary,
+                    radioPowered: cellular.radioPowered,
+                    managerAvailable: cellular.managerAvailable,
+                    locked: cellular.locked,
+                  );
+                  final secondaryMark = cellularMarkOfSim(
+                    secondary,
+                    radioPowered: cellular.radioPowered,
+                    managerAvailable: cellular.managerAvailable,
+                  );
+                  final primaryTech = cellular.cellularWorking
+                      ? primary.generation
+                      : '';
+                  final secondaryTech = secondary.isRegistered
+                      ? secondary.generation
+                      : '';
+                  return Semantics(
+                    excludeSemantics: true,
+                    value: primaryTech,
+                    label: 'SIM ${primary.slot}, SIM ${secondary.slot}',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (primaryTech.isNotEmpty) ...[
+                          _StatusLabel(
+                            text: primaryTech,
+                            metrics: metrics,
+                            color: foreground,
+                          ),
+                          SizedBox(width: metrics.labelGap),
+                        ],
+                        SignalGlyph(
+                          mark: primaryMark.mark,
+                          level: primaryMark.level,
+                          height: metrics.iconHeight,
+                          color: foreground,
+                        ),
+                        SizedBox(width: metrics.labelGap),
+                        Opacity(
+                          opacity: 0.78,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SignalGlyph(
+                                mark: secondaryMark.mark,
+                                level: secondaryMark.level,
+                                height: metrics.iconHeight,
+                                color: foreground,
+                              ),
+                              if (secondaryTech.isNotEmpty) ...[
+                                SizedBox(width: metrics.labelGap * 0.75),
+                                _CompactStatusLabel(
+                                  text: secondaryTech,
+                                  metrics: metrics,
+                                  color: foreground,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ]
+          else
+            Semantics(
+              // The technology is the value, not text merged into the label.
+              excludeSemantics: true,
+              value: cellular.technology,
+              label: switch (cellular.semanticState) {
+                _CellularSemanticState.connected => context.l10n.mobileConnected,
+                _CellularSemanticState.locked => context.l10n.simLocked,
+                _CellularSemanticState.unavailable =>
+                  context.l10n.mobileUnavailable,
+                _CellularSemanticState.disconnected =>
+                  context.l10n.mobileDisconnected,
+              },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (cellular.technology.isNotEmpty) ...[
+                    _StatusLabel(
+                      text: cellular.technology,
+                      metrics: metrics,
+                      color: foreground,
+                    ),
+                    SizedBox(width: metrics.labelGap),
+                  ],
+                  SignalGlyph(
+                    mark: cellular.mark,
+                    level: cellular.level,
+                    height: metrics.iconHeight,
                     color: foreground,
                   ),
-                  SizedBox(width: metrics.labelGap),
                 ],
-                SignalGlyph(
-                  mark: cellular.mark,
-                  level: cellular.level,
-                  height: metrics.iconHeight,
-                  color: foreground,
-                ),
-              ],
+              ),
             ),
-          ),
           SizedBox(width: metrics.groupGap),
         ],
         WifiGlyph(

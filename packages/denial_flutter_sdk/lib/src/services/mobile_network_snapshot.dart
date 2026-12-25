@@ -1,6 +1,64 @@
 /// SIM presence is separate from modem discovery and WWAN policy.
 enum MobileSimPresence { unknown, absent, present }
 
+/// Runtime registration snapshot for one SIM slot from `org.dmail.Modem1.SimStates`.
+class MobileSimState {
+  const MobileSimState({
+    required this.slot,
+    required this.state,
+    required this.technology,
+    required this.signal,
+    required this.operatorName,
+    required this.roaming,
+    required this.attached,
+  });
+
+  final int slot;
+  final String state;
+  final String technology;
+  final int signal;
+  final String operatorName;
+  final bool roaming;
+  final bool attached;
+
+  bool get isRegistered => state == 'registered';
+
+  /// Normalized generation label: '2G' to '5G', empty when unset or none.
+  String get generation =>
+      technology.isEmpty || technology == 'none' ? '' : technology.toUpperCase();
+
+  @override
+  bool operator ==(Object other) =>
+      other is MobileSimState &&
+      other.slot == slot &&
+      other.state == state &&
+      other.technology == technology &&
+      other.signal == signal &&
+      other.operatorName == operatorName &&
+      other.roaming == roaming &&
+      other.attached == attached;
+
+  @override
+  int get hashCode => Object.hash(
+    slot,
+    state,
+    technology,
+    signal,
+    operatorName,
+    roaming,
+    attached,
+  );
+}
+
+bool _simStatesEqual(List<MobileSimState> a, List<MobileSimState> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 /// Interpret only ModemManager evidence; no SIM object reads/identifiers needed.
 /// Sim identifies the *active* SIM, while SimSlots includes inactive cards.
 /// During initialization an empty path is not a removal report. A SIM lock or
@@ -51,6 +109,8 @@ class MobileNetworkSnapshot {
     this.managerAvailable = false,
     this.operatorName = '',
     this.technology = '',
+    this.simStates = const [],
+    this.activeSimSlot,
   });
 
   final String? modemPath;
@@ -69,6 +129,34 @@ class MobileNetworkSnapshot {
 
   /// The network generation: '2G' to '5G', empty when not registered.
   final String technology;
+
+  /// Per-slot standby states reported by dmail (`SimStates`). Empty on
+  /// ModemManager or older single-SIM dmail builds.
+  final List<MobileSimState> simStates;
+
+  /// Active default data/SMS/voice slot (1-based) reported by dmail (`SimSlot`).
+  final int? activeSimSlot;
+
+  bool get isDualSim => simStates.length >= 2;
+
+  MobileSimState? get activeSimState {
+    if (simStates.isEmpty) return null;
+    if (activeSimSlot != null) {
+      for (final sim in simStates) {
+        if (sim.slot == activeSimSlot) return sim;
+      }
+    }
+    return simStates.first;
+  }
+
+  MobileSimState? get otherSimState {
+    if (!isDualSim) return null;
+    final active = activeSimState;
+    for (final sim in simStates) {
+      if (active == null || sim.slot != active.slot) return sim;
+    }
+    return null;
+  }
 
   /// Cellular shows once a modem has been seen or a SIM proven, and hides on
   /// a confirmed absent SIM. A device without a modem never shows it.
@@ -119,7 +207,9 @@ class MobileNetworkSnapshot {
       other.hardwareEnabled == hardwareEnabled &&
       other.managerAvailable == managerAvailable &&
       other.operatorName == operatorName &&
-      other.technology == technology;
+      other.technology == technology &&
+      other.activeSimSlot == activeSimSlot &&
+      _simStatesEqual(other.simStates, simStates);
 
   @override
   int get hashCode => Object.hash(
@@ -137,6 +227,8 @@ class MobileNetworkSnapshot {
     managerAvailable,
     operatorName,
     technology,
+    activeSimSlot,
+    Object.hashAll(simStates),
   );
 }
 
@@ -208,8 +300,33 @@ MobileNetworkSnapshot dmailNetworkSnapshot({
   required String dataState,
   bool radioPowered = true,
   MobileSimPresence previous = MobileSimPresence.unknown,
+  List<MobileSimState> simStates = const [],
+  int? activeSimSlot,
 }) {
   final effectiveRadio = radioPowered && state != 'off';
+  final normalizedStates = List<MobileSimState>.unmodifiable(
+    simStates.map(
+      (s) => effectiveRadio
+          ? MobileSimState(
+              slot: s.slot,
+              state: s.state,
+              technology: s.generation,
+              signal: s.signal.clamp(0, 100),
+              operatorName: s.operatorName,
+              roaming: s.roaming,
+              attached: s.attached,
+            )
+          : MobileSimState(
+              slot: s.slot,
+              state: 'off',
+              technology: '',
+              signal: 0,
+              operatorName: '',
+              roaming: false,
+              attached: false,
+            ),
+    ),
+  );
   final simPresence = switch (state) {
     'locked' || 'searching' || 'registered' => MobileSimPresence.present,
     'no-sim' => MobileSimPresence.absent,
@@ -243,5 +360,7 @@ MobileNetworkSnapshot dmailNetworkSnapshot({
     technology: !effectiveRadio || technology == 'none'
         ? ''
         : technology.toUpperCase(),
+    simStates: normalizedStates,
+    activeSimSlot: activeSimSlot,
   );
 }
