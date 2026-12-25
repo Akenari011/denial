@@ -19,6 +19,7 @@ import 'package:denial_flutter_sdk/tokens.dart';
 
 import '../burn_in_shift.dart';
 import '../sampled_ink.dart';
+import '../../features/mobile/cover_screen_layout.dart';
 import 'shade_expansion_motion.dart';
 import 'shade_live_scope.dart';
 import 'plugin_status_marks.dart';
@@ -242,6 +243,10 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
     _closedHitHeight = geometry.closedHitHeight;
     _covered = _isCovered();
     _shadeActive = _isShadeActive();
+    final coverRightInset = isCoverScreen(context, ref)
+        ? coverCameraStripWidth(screenSize)
+        : 0.0;
+    final effectiveWidth = math.max(1.0, screenSize.width - coverRightInset);
     final hidden = ref.watch(
       referenceShellProvider.select((state) => state.statusBarTucked),
     );
@@ -262,11 +267,11 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
     );
     final clockSampleWidth = math.min(
       104.0 * textScale,
-      math.max(1.0, screenSize.width * 0.36 - sampleInset),
+      math.max(1.0, effectiveWidth * 0.36 - sampleInset),
     );
     final clusterSampleWidth = math.min(
       192.0 * textScale,
-      math.max(1.0, screenSize.width * 0.54 - sampleInset),
+      math.max(1.0, effectiveWidth * 0.54 - sampleInset),
     );
     final sampling = !hidden && !_shadeActive && !locked;
 
@@ -345,6 +350,7 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
                           geometry: geometry,
                           fallback: fallback,
                           sampledInks: sampledInks,
+                          rightExtraInset: coverRightInset,
                         ),
                 ),
               ),
@@ -372,7 +378,7 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
                 ),
               ),
               PositionedDirectional(
-                end: sampleInset,
+                end: sampleInset + coverRightInset,
                 top: geometry.topPadding,
                 width: clusterSampleWidth,
                 height: ReferenceShellMetrics.statusBarHeight,
@@ -461,11 +467,13 @@ class _SampledStatusRow extends StatelessWidget {
     required this.geometry,
     required this.fallback,
     required this.sampledInks,
+    this.rightExtraInset = 0.0,
   });
 
   final _StatusGeometry geometry;
   final Color fallback;
   final ValueListenable<_StatusSampledInks> sampledInks;
+  final double rightExtraInset;
 
   @override
   Widget build(BuildContext context) {
@@ -478,7 +486,7 @@ class _SampledStatusRow extends StatelessWidget {
           Positioned(
             top: geometry.collapsedTop,
             left: _StatusGeometry.collapsedHorizontalInset,
-            right: _StatusGeometry.collapsedHorizontalInset,
+            right: _StatusGeometry.collapsedHorizontalInset + rightExtraInset,
             height: _StatusGeometry.collapsedHeight,
             child: Row(
               children: [
