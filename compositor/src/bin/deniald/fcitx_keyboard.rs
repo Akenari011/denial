@@ -245,6 +245,9 @@ impl FcitxKeyboard {
     pub(super) fn set_shown(&mut self, shown: bool) {
         if shown != self.shown {
             self.shown = shown;
+            if !shown {
+                self.sent.borrow_mut().clear();
+            }
             send(Command::Shown(shown));
         }
     }
@@ -504,6 +507,24 @@ struct Fcitx {
     on_screen: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum BackendOwnerEffect {
+    KeepOnScreen,
+    ClearPanel,
+}
+
+fn resolve_backend_owner_signal(
+    signal_on_screen: bool,
+    shown: bool,
+    live_has_owner: Option<bool>,
+) -> BackendOwnerEffect {
+    if signal_on_screen || (shown && live_has_owner == Some(true)) {
+        BackendOwnerEffect::KeepOnScreen
+    } else {
+        BackendOwnerEffect::ClearPanel
+    }
+}
+
 async fn serve(
     commands: &Receiver<Command>,
     shared: &Arc<Shared>,
@@ -600,11 +621,29 @@ async fn serve(
                 }
             }
             Wake::Backend(Some(on_screen)) => {
-                fcitx.on_screen = on_screen;
-                if !on_screen {
-                    // Back to fcitx's own popup: a physical key, or fcitx
-                    // left on-screen mode on its own.
-                    shared.clear();
+                let live_has_owner = if !on_screen && *shown {
+                    // A rapid hide -> show cycle can deliver the earlier
+                    // suspend() NameOwnerChanged("", "") after the new
+                    // ShowVirtualKeyboard has already re-acquired the backend
+                    // bus name. Verify live ownership before dropping on_screen.
+                    Some(
+                        dbus.name_has_owner(BusName::try_from(BACKEND_NAME)?)
+                            .await
+                            .unwrap_or(false),
+                    )
+                } else {
+                    None
+                };
+                match resolve_backend_owner_signal(on_screen, *shown, live_has_owner) {
+                    BackendOwnerEffect::KeepOnScreen => {
+                        fcitx.on_screen = true;
+                    }
+                    BackendOwnerEffect::ClearPanel => {
+                        fcitx.on_screen = false;
+                        // Back to fcitx's own popup: a physical key, or fcitx
+                        // left on-screen mode on its own.
+                        shared.clear();
+                    }
                 }
             }
         }
@@ -941,6 +980,99 @@ mod tests {
                 ("German", "de", "nodeadkeys", true),
                 ("Mozc", "jp", "", true),
             ]
+        );
+    }
+
+    #[test]
+    fn set_shown_false_clears_sent_keys_and_reopen_tracks_new_keys() {
+        let mut keyboard = FcitxKeyboard {
+            shared: Some(Arc::new(Shared {
+                snapshot: Mutex::new((0, PanelSnapshot::default())),
+                dirty: AtomicBool::new(false),
+                routes: AtomicBool::new(true),
+                fcitx: Mutex::new(None),
+            })),
+            ..FcitxKeyboard::default()
+        };
+
+        keyboard.set_shown(true);
+        keyboard.remember(Key {
+            keysym: keysyms::KEY_Shift_L,
+            keycode: 42 + 8,
+            state: 0,
+        });
+        keyboard.remember(Key {
+            keysym: keysyms::KEY_exclam,
+            keycode: 2 + 8,
+            state: SHIFT_MASK,
+        });
+        keyboard.remember(Key {
+            keysym: keysyms::KEY_a,
+            keycode: 30 + 8,
+            state: 0,
+        });
+
+        // Hiding the shell keyboard clears any stale sent keys so a subsequent
+        // reopen cannot match leftover keys from the previous session.
+        keyboard.set_shown(false);
+        assert_eq!(keyboard.handed_back(42), None);
+        assert_eq!(keyboard.handed_back(2), None);
+        assert_eq!(keyboard.handed_back(30), None);
+
+        // Reopening and typing English, punctuation, Backspace, and Space
+        // tracks and hands back each key cleanly.
+        keyboard.set_shown(true);
+        let keys = [
+            (30u32, keysyms::KEY_a, 0u32),
+            (51u32, keysyms::KEY_comma, 0u32),
+            (14u32, keysyms::KEY_BackSpace, 0u32),
+            (57u32, keysyms::KEY_space, 0u32),
+        ];
+        for (evdev, keysym, state) in keys {
+            keyboard.remember(Key {
+                keysym,
+                keycode: evdev + 8,
+                state,
+            });
+            assert_eq!(
+                keyboard.handed_back(evdev),
+                Some(SentKey {
+                    state,
+                    modifier: false,
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn stale_backend_drop_is_ignored_when_shown_and_owner_is_live() {
+        assert_eq!(
+            resolve_backend_owner_signal(true, false, None),
+            BackendOwnerEffect::KeepOnScreen
+        );
+        assert_eq!(
+            resolve_backend_owner_signal(true, true, None),
+            BackendOwnerEffect::KeepOnScreen
+        );
+        // Rapid hide -> show: lagged drop signal arrives after backend is
+        // already owned again on D-Bus.
+        assert_eq!(
+            resolve_backend_owner_signal(false, true, Some(true)),
+            BackendOwnerEffect::KeepOnScreen
+        );
+        // Genuine exit from on-screen mode while panel is shown.
+        assert_eq!(
+            resolve_backend_owner_signal(false, true, Some(false)),
+            BackendOwnerEffect::ClearPanel
+        );
+        // Normal hide transition.
+        assert_eq!(
+            resolve_backend_owner_signal(false, false, None),
+            BackendOwnerEffect::ClearPanel
+        );
+        assert_eq!(
+            resolve_backend_owner_signal(false, false, Some(true)),
+            BackendOwnerEffect::ClearPanel
         );
     }
 }

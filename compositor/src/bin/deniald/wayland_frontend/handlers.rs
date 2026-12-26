@@ -2556,7 +2556,7 @@ impl XdgShellHandler for RuntimeState {
         }
 
         if let Some(keyboard) = keyboard {
-            keyboard.set_focus(self, grab.current_grab(), serial);
+            request_keyboard_focus(self, &keyboard, grab.current_grab(), serial);
             keyboard.set_grab(self, PopupKeyboardGrab::new(&grab), serial);
         }
         if let Some(pointer) = pointer {
