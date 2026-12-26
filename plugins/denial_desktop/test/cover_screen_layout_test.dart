@@ -1,56 +1,54 @@
-import 'package:denial_desktop/src/features/mobile/cover_screen_layout.dart';
-import 'package:denial_flutter_sdk/models.dart';
-import 'package:flutter/widgets.dart';
+import 'package:denial_desktop/src/features/mobile/cover_screen_geometry.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('coverCameraEdgeForTransform', () {
-    test('maps all 8 transform variants identically to deniald insets.rs', () {
+  group('coverCameraEdgeForOutputTransform', () {
+    test('maps all eight transform variants identically to deniald', () {
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.normal),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.normal),
         CoverCameraEdge.left,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.flipped180),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.flipped180),
         CoverCameraEdge.left,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.rotate90),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.rotate90),
         CoverCameraEdge.top,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.flipped90),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.flipped90),
         CoverCameraEdge.top,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.rotate180),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.rotate180),
         CoverCameraEdge.right,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.flipped),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.flipped),
         CoverCameraEdge.right,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.rotate270),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.rotate270),
         CoverCameraEdge.bottom,
       );
       expect(
-        coverCameraEdgeForTransform(DenialOutputTransform.flipped270),
+        coverCameraEdgeForOutputTransform(CoverOutputTransform.flipped270),
         CoverCameraEdge.bottom,
       );
     });
   });
 
-  group('CoverScreenGeometry.resolve', () {
-    const portraitSize = Size(402.0, 464.0);
-    const landscapeSize = Size(464.0, 402.0);
+  group('CoverScreenMetrics.resolve', () {
+    const portraitSize = CoverSize(402, 464);
+    const landscapeSize = CoverSize(464, 402);
     const emptyEnv = <String, String>{};
 
-    test('upright portrait (rotate180) puts cameras on right and safe header top-right', () {
-      final geo = CoverScreenGeometry.resolve(
+    test('upright closed portrait (rotate180) puts cameras on right and safe header top-right', () {
+      final geo = CoverScreenMetrics.resolve(
         viewportSize: portraitSize,
         isCover: true,
-        transform: DenialOutputTransform.rotate180,
+        transform: CoverOutputTransform.rotate180,
         environment: emptyEnv,
       );
       expect(geo.active, isTrue);
@@ -64,38 +62,36 @@ void main() {
         closeTo(portraitSize.height * coverCameraSafeSpanFraction, 1.0),
       );
       expect(geo.cameraLensRect.bottom, closeTo(portraitSize.height, 1e-3));
-      expect(geo.appSeamBorderRadius.topRight.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.bottomRight.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.topLeft, Radius.zero);
-      expect(geo.appSeamBorderRadius.bottomLeft, Radius.zero);
+      expect(geo.appSeamCornerRadius, greaterThan(0.0));
       expect(geo.oskInsets.right, geo.cameraStripRect.width);
       expect(geo.oskInsets.left, 0.0);
     });
 
     test('inverted portrait (normal) puts cameras on left and safe header bottom-left', () {
-      final geo = CoverScreenGeometry.resolve(
+      final geo = CoverScreenMetrics.resolve(
         viewportSize: portraitSize,
         isCover: true,
-        transform: DenialOutputTransform.normal,
+        transform: CoverOutputTransform.normal,
         environment: emptyEnv,
       );
+      expect(geo.active, isTrue);
       expect(geo.cameraEdge, CoverCameraEdge.left);
       expect(geo.cameraStripRect.left, 0.0);
       expect(geo.cameraSafeRect.bottom, closeTo(portraitSize.height, 1e-3));
       expect(geo.cameraLensRect.top, closeTo(0.0, 1e-3));
-      expect(geo.appSeamBorderRadius.topLeft.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.bottomLeft.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.topRight, Radius.zero);
       expect(geo.oskInsets.left, geo.cameraStripRect.width);
+      expect(geo.appContentRect.left, geo.cameraStripRect.width);
+      expect(geo.appContentRect.right, portraitSize.width);
     });
 
     test('landscape rotate90 puts cameras on top-right and status bar stays clear on top-left', () {
-      final geo = CoverScreenGeometry.resolve(
+      final geo = CoverScreenMetrics.resolve(
         viewportSize: landscapeSize,
         isCover: true,
-        transform: DenialOutputTransform.rotate90,
+        transform: CoverOutputTransform.rotate90,
         environment: emptyEnv,
       );
+      expect(geo.active, isTrue);
       expect(geo.cameraEdge, CoverCameraEdge.top);
       expect(geo.isTopOrBottomCamera, isTrue);
       expect(geo.cameraSafeRect.left, closeTo(0.0, 1e-3));
@@ -105,35 +101,30 @@ void main() {
         geo.statusBarHorizontalInsets.right,
         closeTo(landscapeSize.width * (1.0 - coverCameraSafeSpanFraction), 1.0),
       );
-      expect(geo.appSeamBorderRadius.topLeft.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.topRight.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.bottomLeft, Radius.zero);
       expect(geo.oskInsets.top, geo.cameraStripRect.height);
     });
 
     test('landscape rotate270 puts cameras on bottom and lifts OSK above bottom strip', () {
-      final geo = CoverScreenGeometry.resolve(
+      final geo = CoverScreenMetrics.resolve(
         viewportSize: landscapeSize,
         isCover: true,
-        transform: DenialOutputTransform.rotate270,
+        transform: CoverOutputTransform.rotate270,
         environment: emptyEnv,
       );
+      expect(geo.active, isTrue);
       expect(geo.cameraEdge, CoverCameraEdge.bottom);
       expect(geo.cameraStripRect.bottom, landscapeSize.height);
       expect(geo.cameraSafeRect.right, closeTo(landscapeSize.width, 1e-3));
-      expect(geo.appSeamBorderRadius.bottomLeft.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.bottomRight.x, greaterThan(0));
-      expect(geo.appSeamBorderRadius.topLeft, Radius.zero);
       expect(geo.oskInsets.bottom, geo.cameraStripRect.height);
       expect(geo.statusBarHorizontalInsets.left, 0.0);
       expect(geo.statusBarHorizontalInsets.right, 0.0);
     });
 
-    test('environment overrides match deniald edge/percent rules', () {
-      final disabled = CoverScreenGeometry.resolve(
+    test('environment overrides match deniald edge/percent rules including double percent', () {
+      final disabled = CoverScreenMetrics.resolve(
         viewportSize: portraitSize,
         isCover: true,
-        transform: DenialOutputTransform.rotate180,
+        transform: CoverOutputTransform.rotate180,
         environment: const <String, String>{
           coverCutoutEdgeEnv: 'NONE',
           coverCutoutPercentEnv: '40%',
@@ -141,10 +132,10 @@ void main() {
       );
       expect(disabled.active, isFalse);
 
-      final custom = CoverScreenGeometry.resolve(
+      final custom = CoverScreenMetrics.resolve(
         viewportSize: portraitSize,
         isCover: true,
-        transform: DenialOutputTransform.rotate180,
+        transform: CoverOutputTransform.rotate180,
         environment: const <String, String>{
           coverCutoutEdgeEnv: ' Left ',
           coverCutoutPercentEnv: '25%',
@@ -154,10 +145,10 @@ void main() {
       expect(custom.cameraEdge, CoverCameraEdge.left);
       expect(custom.stripFraction, closeTo(0.25, 1e-6));
 
-      final clamped = CoverScreenGeometry.resolve(
+      final clamped = CoverScreenMetrics.resolve(
         viewportSize: portraitSize,
         isCover: true,
-        transform: DenialOutputTransform.rotate180,
+        transform: CoverOutputTransform.rotate180,
         environment: const <String, String>{
           coverCutoutEdgeEnv: 'auto',
           coverCutoutPercentEnv: '95',
@@ -165,18 +156,205 @@ void main() {
       );
       expect(clamped.cameraEdge, CoverCameraEdge.right);
       expect(clamped.stripFraction, closeTo(0.80, 1e-6));
+
+      // Double trailing `%` must fall back to default 33.0% (matching deniald).
+      expect(parseCoverCameraPercentOverride('25%%'), 33.0);
+      expect(parseCoverCameraPercentOverride(' 25 % '), 25.0);
     });
 
-    test('non-cover viewport is always inactive', () {
-      expect(isCoverScreenViewport(const Size(408, 970), null), isFalse);
-      expect(isCoverScreenViewport(const Size(402, 464), null), isTrue);
-      final geo = CoverScreenGeometry.resolve(
-        viewportSize: const Size(408, 970),
-        isCover: false,
-        transform: DenialOutputTransform.rotate180,
+    test('tiny percentages rounding to 0px and tiny viewports stay inactive and never overflow', () {
+      for (final pct in const <String>['0.01', '0.1']) {
+        final geo = CoverScreenMetrics.resolve(
+          viewportSize: portraitSize,
+          isCover: true,
+          transform: CoverOutputTransform.rotate180,
+          environment: <String, String>{coverCutoutPercentEnv: pct},
+        );
+        expect(geo.active, isFalse);
+        expect(geo.cameraEdge, CoverCameraEdge.none);
+        expect(geo.cameraStripRect, CoverRect.zero);
+      }
+
+      for (final tiny in const <CoverSize>[
+        CoverSize(0.5, 0.5),
+        CoverSize(1.0, 1.0),
+      ]) {
+        final geo = CoverScreenMetrics.resolve(
+          viewportSize: tiny,
+          isCover: true,
+          transform: CoverOutputTransform.rotate180,
+          environment: emptyEnv,
+        );
+        expect(geo.active, isFalse);
+        expect(geo.appContentRect.right, lessThanOrEqualTo(tiny.width));
+        expect(geo.appContentRect.bottom, lessThanOrEqualTo(tiny.height));
+      }
+
+      final small2x2 = CoverScreenMetrics.resolve(
+        viewportSize: const CoverSize(2.0, 2.0),
+        isCover: true,
+        transform: CoverOutputTransform.rotate180,
         environment: emptyEnv,
       );
-      expect(geo.active, isFalse);
+      expect(small2x2.active, isTrue);
+      expect(small2x2.cameraStripRect.width, 1.0);
+      expect(small2x2.appContentRect.left, 0.0);
+      expect(small2x2.appContentRect.right, 1.0);
+      expect(small2x2.appContentRect.bottom, 2.0);
+    });
+  });
+
+  group('isCoverScreenViewportMetrics', () {
+    test('rejects inner display and external near-square monitors', () {
+      expect(
+        isCoverScreenViewportMetrics(const CoverSize(408, 970), null),
+        isFalse,
+      );
+      expect(
+        isCoverScreenViewportMetrics(const CoverSize(402, 464), null),
+        isTrue,
+      );
+
+      // Single external 5:4 monitor (1280x1024, aspect 1.25 < 1.35) must NOT match.
+      expect(
+        isCoverScreenViewportMetrics(
+          const CoverSize(1280, 1024),
+          const <CoverOutputDescriptor>[
+            CoverOutputDescriptor(name: 'DP-1', width: 1280, height: 1024),
+          ],
+        ),
+        isFalse,
+      );
+
+      // Multi-monitor with DSI-2 + external 1280x1024 DP-1: only DSI-2 matches.
+      const multi = <CoverOutputDescriptor>[
+        CoverOutputDescriptor(name: 'DSI-2', width: 402, height: 464),
+        CoverOutputDescriptor(name: 'DP-1', width: 1280, height: 1024),
+      ];
+      expect(
+        isCoverScreenViewportMetrics(const CoverSize(1280, 1024), multi),
+        isFalse,
+      );
+      expect(
+        isCoverScreenViewportMetrics(const CoverSize(402, 464), multi),
+        isTrue,
+      );
+    });
+  });
+
+  group('cover OSK height and 4-way rects', () {
+    const portraitSize = CoverSize(402, 464);
+    const landscapeSize = CoverSize(464, 402);
+    const emptyEnv = <String, String>{};
+
+    test('clamps raw OSK height within cover safe height', () {
+      final geo = CoverScreenMetrics.resolve(
+        viewportSize: landscapeSize,
+        isCover: true,
+        transform: CoverOutputTransform.rotate270,
+        environment: emptyEnv,
+      );
+      expect(
+        resolveCoverEdgePanelHeight(cover: geo, rawHeight: 999.0),
+        geo.appContentRect.height,
+      );
+      expect(
+        resolveCoverEdgePanelHeight(cover: geo, rawHeight: 160.0),
+        160.0,
+      );
+      expect(
+        resolveCoverEdgePanelHeight(cover: geo, rawHeight: -10.0),
+        0.0,
+      );
+    });
+
+    test('places OSK and scroll strip strictly inside safe app rect in all 4 rotations', () {
+      // Right camera (upright portrait)
+      final rightGeo = CoverScreenMetrics.resolve(
+        viewportSize: portraitSize,
+        isCover: true,
+        transform: CoverOutputTransform.rotate180,
+        environment: emptyEnv,
+      );
+      final rightOsk = resolveCoverEdgePanelRect(
+        cover: rightGeo,
+        viewportSize: portraitSize,
+        panelHeight: 180.0,
+        progress: 1.0,
+      );
+      expect(rightOsk.left, 0.0);
+      expect(rightOsk.right, rightGeo.appContentRect.right);
+      expect(rightOsk.bottom, portraitSize.height);
+      expect(rightOsk.height, 180.0);
+      final rightStrip = resolveCoverEdgePanelScrollStripRect(
+        cover: rightGeo,
+        viewportSize: portraitSize,
+        panelHeight: 180.0,
+        stripWidth: 32.0,
+      );
+      expect(rightStrip.right, rightGeo.appContentRect.right);
+      expect(rightStrip.bottom, rightOsk.top);
+
+      // Left camera (inverted portrait)
+      final leftGeo = CoverScreenMetrics.resolve(
+        viewportSize: portraitSize,
+        isCover: true,
+        transform: CoverOutputTransform.normal,
+        environment: emptyEnv,
+      );
+      final leftOsk = resolveCoverEdgePanelRect(
+        cover: leftGeo,
+        viewportSize: portraitSize,
+        panelHeight: 180.0,
+        progress: 1.0,
+      );
+      expect(leftOsk.left, leftGeo.cameraStripRect.width);
+      expect(leftOsk.right, portraitSize.width);
+      expect(leftOsk.bottom, portraitSize.height);
+
+      // Top camera (landscape 90)
+      final topGeo = CoverScreenMetrics.resolve(
+        viewportSize: landscapeSize,
+        isCover: true,
+        transform: CoverOutputTransform.rotate90,
+        environment: emptyEnv,
+      );
+      final topOsk = resolveCoverEdgePanelRect(
+        cover: topGeo,
+        viewportSize: landscapeSize,
+        panelHeight: 150.0,
+        progress: 1.0,
+      );
+      expect(topOsk.left, 0.0);
+      expect(topOsk.right, landscapeSize.width);
+      expect(topOsk.top, greaterThanOrEqualTo(topGeo.cameraStripRect.bottom));
+      expect(topOsk.bottom, landscapeSize.height);
+
+      // Bottom camera (landscape 270): OSK lifted strictly above bottom camera strip!
+      final bottomGeo = CoverScreenMetrics.resolve(
+        viewportSize: landscapeSize,
+        isCover: true,
+        transform: CoverOutputTransform.rotate270,
+        environment: emptyEnv,
+      );
+      final bottomOsk = resolveCoverEdgePanelRect(
+        cover: bottomGeo,
+        viewportSize: landscapeSize,
+        panelHeight: 150.0,
+        progress: 1.0,
+      );
+      expect(bottomOsk.left, 0.0);
+      expect(bottomOsk.right, landscapeSize.width);
+      expect(bottomOsk.bottom, bottomGeo.cameraStripRect.top);
+      expect(bottomOsk.top, bottomGeo.cameraStripRect.top - 150.0);
+      final bottomStrip = resolveCoverEdgePanelScrollStripRect(
+        cover: bottomGeo,
+        viewportSize: landscapeSize,
+        panelHeight: 150.0,
+        stripWidth: 32.0,
+      );
+      expect(bottomStrip.top, 0.0);
+      expect(bottomStrip.bottom, bottomOsk.top);
     });
   });
 

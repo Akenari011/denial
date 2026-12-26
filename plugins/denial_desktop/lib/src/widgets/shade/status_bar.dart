@@ -29,14 +29,19 @@ import 'status_glyphs.dart';
 /// The status row's geometry and its path into the shade header, shared by
 /// [ShadeStatusBar] and [ShadeHeaderStatusLayer].
 class _StatusGeometry {
-  _StatusGeometry.of(BuildContext context, {Size? viewportSize, double? topPaddingOverride})
-    : topPadding = topPaddingOverride ?? MediaQuery.paddingOf(context).top,
-      referenceScale = colorOsShadeScaleForViewport(
-        viewportSize ?? MediaQuery.sizeOf(context),
-      );
+  _StatusGeometry.of(
+    BuildContext context, {
+    Size? viewportSize,
+    double? topPaddingOverride,
+    this.isCover = false,
+  }) : topPadding = topPaddingOverride ?? MediaQuery.paddingOf(context).top,
+       referenceScale = colorOsShadeScaleForViewport(
+         viewportSize ?? MediaQuery.sizeOf(context),
+       );
 
   final double topPadding;
   final double referenceScale;
+  final bool isCover;
 
   static const double collapsedHorizontalInset = 20;
 
@@ -55,7 +60,8 @@ class _StatusGeometry {
       expandedTop +
       expandedHeight +
       ShadeHeaderClock.statusGap * referenceScale;
-  double get expandedClockInset => ShadeHeaderClock.inset * referenceScale;
+  double get expandedClockInset =>
+      ShadeHeaderClock.insetFor(isCover: isCover) * referenceScale;
 
   double get dateStartTop =>
       clockStartTop + ShadeHeaderClock.fontSize + ShadeHeaderClock.dateGap;
@@ -98,10 +104,11 @@ class _StatusGeometry {
   bool operator ==(Object other) =>
       other is _StatusGeometry &&
       other.topPadding == topPadding &&
-      other.referenceScale == referenceScale;
+      other.referenceScale == referenceScale &&
+      other.isCover == isCover;
 
   @override
-  int get hashCode => Object.hash(topPadding, referenceScale);
+  int get hashCode => Object.hash(topPadding, referenceScale, isCover);
 }
 
 typedef _StatusSampledInks = ({Color? clock, Color? cluster});
@@ -252,6 +259,7 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
     final geometry = _StatusGeometry.of(
       context,
       viewportSize: cover.active ? cover.appContentRect.size : screenSize,
+      isCover: cover.active,
     );
     _screenHeight = screenSize.height;
     _closedHitHeight = geometry.closedHitHeight;
@@ -698,6 +706,7 @@ class _ShadeHeaderStatusLayerState
       viewportSize: cover.active ? cover.appContentRect.size : null,
       topPaddingOverride:
           cover.active && cover.cameraEdge == CoverCameraEdge.top ? 0.0 : null,
+      isCover: cover.active,
     );
     final direction = Directionality.of(context);
     if (_geometry != geometry || _direction != direction) {

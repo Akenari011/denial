@@ -62,7 +62,6 @@ import 'shade_expansion_motion.dart';
 import 'shade_live_scope.dart';
 import 'shade_reference_geometry.dart';
 import 'status_bar.dart';
-import '../../features/mobile/cover_screen_layout.dart';
 import '../../state/phone_desk.dart';
 
 enum ShadePage { notifications, quickSettings }
@@ -898,8 +897,8 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
     final editing = ref.watch(
       mobileQuickTileEditProvider.select((state) => state.editing),
     );
-    final onCover = isCoverScreen(context, ref);
-    final horizontalInset = onCover ? 18.0 : 28.0;
+    final onCover = ShadeReferenceGeometry.isCoverOf(context);
+    final horizontalInset = ShadeHeaderClock.insetFor(isCover: onCover);
     final padding = MediaQuery.paddingOf(context);
     return _frozen = ShadeDismissGesture(
       progress: widget.progress,

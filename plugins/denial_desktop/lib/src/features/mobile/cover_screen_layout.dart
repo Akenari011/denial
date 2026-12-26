@@ -1,9 +1,11 @@
-import 'dart:io' show Platform;
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
+import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 import 'package:denial_flutter_sdk/localization.dart';
 import 'package:denial_flutter_sdk/models.dart';
+import 'package:denial_flutter_sdk/platform.dart';
 import 'package:denial_flutter_sdk/state.dart';
 import 'package:denial_flutter_sdk/system_services.dart';
 import 'package:denial_flutter_sdk/tokens.dart';
@@ -12,133 +14,68 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../state/phone_desk.dart';
 import '../../widgets/shade/status_glyphs.dart';
+import 'cover_screen_geometry.dart';
 
-/// Compositor connector name for the Xiaomi MIX Flip 2 (`bixi`) outer cover panel.
-const String coverPanelOutputName = 'DSI-2';
-
-/// Compositor connector name for the inner foldable panel.
-const String innerPanelOutputName = 'DSI-1';
-
-/// Default percentage of the cover panel's native width occupied by the
-/// dual-camera column (`398 / 1208 ≈ 32.95%` on `bixi`, matching deniald's
-/// `COVER_CAMERA_CUTOUT_PERCENT = 33.0`).
-const double coverCameraStripDefaultPercent = 33.0;
-
-/// Maximum percentage accepted via `DENIAL_COVER_CUTOUT_PCT` (matching deniald).
-const double coverCameraStripMaxPercent = 80.0;
-
-/// Fraction of the camera column's long axis above the physical lenses that
-/// forms the unobstructed status/clock safe header (`664 / 1392 ≈ 47.70%` on `bixi`).
-const double coverCameraSafeSpanFraction = 664.0 / 1392.0;
-
-/// Ratio of the symmetric OEM app-seam corner radius to the cover panel's
-/// short side (`50 / 1208` on `bixi`, matching FlipDuo `CoverGeometry`).
-const double coverAppSeamCornerRatio = 50.0 / 1208.0;
-
-/// Near-square aspect-ratio threshold used to distinguish `DSI-2` (~1.15) from
-/// the tall inner display `DSI-1` (~2.38) when output names are unavailable.
-const double coverMaxAspectRatio = 1.35;
-
-/// Environment variable overriding the logical camera edge (shared with deniald).
-const String coverCutoutEdgeEnv = 'DENIAL_COVER_CUTOUT_EDGE';
-
-/// Environment variable overriding the camera strip percentage (shared with deniald).
-const String coverCutoutPercentEnv = 'DENIAL_COVER_CUTOUT_PCT';
+export 'cover_screen_geometry.dart';
 
 /// Seamless OLED pure black backing for the physical camera column.
 const Color coverCameraBackdropColor = Color(0xFF000000);
 
-/// Which logical edge of the cover screen carries the physical dual cameras.
-enum CoverCameraEdge { none, left, top, right, bottom }
-
-/// Maps `DSI-2`'s effective output transform to the logical edge carrying the
-/// dual-camera column.
-///
-/// Mirrors `cover_cutout_edge_for_transform` in deniald's
-/// `wayland_frontend/insets.rs`:
-/// - Physical cameras lie on the panel's native left edge (`x_native in [0, 0.33]`,
-///   lenses at native top-left `y_native in [0, 0.523]`, unobstructed safe header
-///   at native bottom-left `y_native in [0.523, 1.0]`).
-/// - When closed and held upright, `output_topology::cover_panel_rotation`
-///   selects `DenialOutputTransform.rotate180`, mapping the camera column to the
-///   logical **right** edge with the safe status header at **top-right** and the
-///   lenses at **bottom-right**.
-CoverCameraEdge coverCameraEdgeForTransform(DenialOutputTransform transform) =>
+CoverOutputTransform _toCoverTransform(DenialOutputTransform transform) =>
     switch (transform) {
-      DenialOutputTransform.normal ||
-      DenialOutputTransform.flipped180 => CoverCameraEdge.left,
-      DenialOutputTransform.rotate90 ||
-      DenialOutputTransform.flipped90 => CoverCameraEdge.top,
-      DenialOutputTransform.rotate180 ||
-      DenialOutputTransform.flipped => CoverCameraEdge.right,
-      DenialOutputTransform.rotate270 ||
-      DenialOutputTransform.flipped270 => CoverCameraEdge.bottom,
+      DenialOutputTransform.normal => CoverOutputTransform.normal,
+      DenialOutputTransform.rotate90 => CoverOutputTransform.rotate90,
+      DenialOutputTransform.rotate180 => CoverOutputTransform.rotate180,
+      DenialOutputTransform.rotate270 => CoverOutputTransform.rotate270,
+      DenialOutputTransform.flipped => CoverOutputTransform.flipped,
+      DenialOutputTransform.flipped90 => CoverOutputTransform.flipped90,
+      DenialOutputTransform.flipped180 => CoverOutputTransform.flipped180,
+      DenialOutputTransform.flipped270 => CoverOutputTransform.flipped270,
     };
 
-/// Parses `DENIAL_COVER_CUTOUT_EDGE` using the exact same rules as deniald:
-/// - `left`/`top`/`right`/`bottom`: pins the camera strip to that logical edge
-/// - `none`: disables the cover cutout (`CoverCameraEdge.none`)
-/// - `auto`, empty, or invalid: returns `null` (fall back to output transform)
-CoverCameraEdge? parseCoverCameraEdgeOverride(String? raw) {
-  if (raw == null) return null;
-  return switch (raw.trim().toLowerCase()) {
-    'left' => CoverCameraEdge.left,
-    'top' => CoverCameraEdge.top,
-    'right' => CoverCameraEdge.right,
-    'bottom' => CoverCameraEdge.bottom,
-    'none' => CoverCameraEdge.none,
-    'auto' || '' => null,
-    _ => null,
-  };
-}
+Size _toSize(CoverSize s) => Size(s.width, s.height);
+Rect _toRect(CoverRect r) => Rect.fromLTRB(r.left, r.top, r.right, r.bottom);
+EdgeInsets _toEdgeInsets(CoverEdgeInsets e) =>
+    EdgeInsets.fromLTRB(e.left, e.top, e.right, e.bottom);
 
-/// Parses `DENIAL_COVER_CUTOUT_PCT` using the exact same bounds as deniald
-/// (`0.0..=80.0`, default `33.0`, optional trailing `%`).
-double parseCoverCameraPercentOverride(String? raw) {
-  if (raw == null) return coverCameraStripDefaultPercent;
-  var cleaned = raw.trim();
-  if (cleaned.endsWith('%')) {
-    cleaned = cleaned.substring(0, cleaned.length - 1).trim();
-  }
-  final parsed = double.tryParse(cleaned);
-  if (parsed == null || !parsed.isFinite) {
-    return coverCameraStripDefaultPercent;
-  }
-  return parsed.clamp(0.0, coverCameraStripMaxPercent).toDouble();
-}
+/// Maps `DSI-2`'s effective output transform to the logical edge carrying the
+/// dual-camera column. Mirrors `cover_cutout_edge_for_transform` in deniald.
+CoverCameraEdge coverCameraEdgeForTransform(DenialOutputTransform transform) =>
+    coverCameraEdgeForOutputTransform(_toCoverTransform(transform));
 
 /// Returns true only when [size] and [layout] describe the near-square outer
-/// cover panel (`DSI-2`), never the tall inner foldable display (`DSI-1`).
+/// cover panel (`DSI-2`), never the tall inner foldable display (`DSI-1`) or
+/// external near-square monitors (`DP-1`/`HDMI-A-1`).
 bool isCoverScreenViewport(Size size, DisplayLayout? layout) {
-  final w = size.width;
-  final h = size.height;
-  if (w <= 0 || h <= 0) return false;
-  final aspect = math.max(w, h) / math.min(w, h);
-  if (aspect >= coverMaxAspectRatio) return false;
-  if (layout != null && layout.outputs.isNotEmpty) {
-    if (layout.outputs.length == 1) {
-      final name = layout.outputs.first.name;
-      if (name == innerPanelOutputName) return false;
-      if (name == coverPanelOutputName) return true;
-    }
-    final matched = layout.outputs.where(
-      (o) =>
-          (o.logicalRect.width - w).abs() < 4.0 &&
-          (o.logicalRect.height - h).abs() < 4.0,
-    );
-    if (matched.length == 1) {
-      final name = matched.first.name;
-      if (name == innerPanelOutputName) return false;
-      if (name == coverPanelOutputName) return true;
-    }
-  }
-  return true;
+  final outputs = layout?.outputs
+      .map(
+        (o) => CoverOutputDescriptor(
+          name: o.name,
+          width: o.logicalRect.width,
+          height: o.logicalRect.height,
+        ),
+      )
+      .toList(growable: false);
+  return isCoverScreenViewportMetrics(
+    CoverSize(size.width, size.height),
+    outputs,
+  );
 }
 
-/// Resolved outer-cover geometry in logical screen coordinates.
+/// Process-local runtime cache of the latest display layout and `DSI-2`
+/// transform observed by shell widgets, so non-Riverpod coordinators such as
+/// `ReferenceInputLayoutCoordinator` stay synchronized on the very first frame.
+abstract final class CoverScreenRuntimeTracker {
+  static DisplayLayout? latestLayout;
+  static DenialOutputTransform? latestTransform;
+}
+
+/// Resolved outer-cover geometry in Flutter logical screen coordinates, backed
+/// by the pure-Dart [CoverScreenMetrics] solver.
 @immutable
 class CoverScreenGeometry {
-  const CoverScreenGeometry({
+  const CoverScreenGeometry._({
+    required this.metrics,
     required this.viewportSize,
     required this.cameraEdge,
     required this.stripFraction,
@@ -150,7 +87,24 @@ class CoverScreenGeometry {
     required this.appSeamCornerRadius,
   });
 
-  static const CoverScreenGeometry inactive = CoverScreenGeometry(
+  factory CoverScreenGeometry.fromMetrics(CoverScreenMetrics metrics) {
+    if (!metrics.active) return inactive;
+    return CoverScreenGeometry._(
+      metrics: metrics,
+      viewportSize: _toSize(metrics.viewportSize),
+      cameraEdge: metrics.cameraEdge,
+      stripFraction: metrics.stripFraction,
+      cameraStripRect: _toRect(metrics.cameraStripRect),
+      cameraSafeRect: _toRect(metrics.cameraSafeRect),
+      cameraLensRect: _toRect(metrics.cameraLensRect),
+      appContentRect: _toRect(metrics.appContentRect),
+      safeAreaInsets: _toEdgeInsets(metrics.safeAreaInsets),
+      appSeamCornerRadius: metrics.appSeamCornerRadius,
+    );
+  }
+
+  static const CoverScreenGeometry inactive = CoverScreenGeometry._(
+    metrics: CoverScreenMetrics.inactive,
     viewportSize: Size.zero,
     cameraEdge: CoverCameraEdge.none,
     stripFraction: 0.0,
@@ -162,49 +116,20 @@ class CoverScreenGeometry {
     appSeamCornerRadius: 0.0,
   );
 
+  final CoverScreenMetrics metrics;
   final Size viewportSize;
   final CoverCameraEdge cameraEdge;
   final double stripFraction;
-
-  /// Full pure-black band occupied by the camera column + its safe header.
   final Rect cameraStripRect;
-
-  /// Unobstructed portion of [cameraStripRect] free of physical lenses
-  /// (top-right in upright portrait, bottom-left inverted, top-left in 90 deg
-  /// landscape, bottom-right in 270 deg landscape).
   final Rect cameraSafeRect;
-
-  /// Portion of [cameraStripRect] physically occluded by the dual cameras.
   final Rect cameraLensRect;
-
-  /// Safe application rectangle clear of the camera column.
   final Rect appContentRect;
-
-  /// Insets reserving [cameraStripRect] along [cameraEdge].
   final EdgeInsets safeAreaInsets;
-
-  /// Corner radius applied to the two seam corners where [appContentRect] meets
-  /// [cameraStripRect].
   final double appSeamCornerRadius;
 
-  bool get active =>
-      cameraEdge != CoverCameraEdge.none &&
-      viewportSize.width > 0 &&
-      viewportSize.height > 0 &&
-      stripFraction > 0;
-
-  /// Portrait cover orientations where the camera column runs vertically on
-  /// the left or right edge and hosts the FlipDuo-style clock + trio status.
-  bool get isSideCamera =>
-      active &&
-      (cameraEdge == CoverCameraEdge.left ||
-          cameraEdge == CoverCameraEdge.right);
-
-  /// Landscape cover orientations where the camera band sits on top or bottom.
-  bool get isTopOrBottomCamera =>
-      active &&
-      (cameraEdge == CoverCameraEdge.top ||
-          cameraEdge == CoverCameraEdge.bottom);
+  bool get active => metrics.active;
+  bool get isSideCamera => metrics.isSideCamera;
+  bool get isTopOrBottomCamera => metrics.isTopOrBottomCamera;
 
   /// Rounded corners ONLY on the two corners bordering the pure-black camera
   /// strip; the display's physical outer corners stay untouched.
@@ -221,36 +146,13 @@ class CoverScreenGeometry {
   }
 
   /// Safe insets for the on-screen keyboard across all four cover rotations.
-  EdgeInsets get oskInsets {
-    if (!active) return EdgeInsets.zero;
-    return switch (cameraEdge) {
-      CoverCameraEdge.right => EdgeInsets.only(right: cameraStripRect.width),
-      CoverCameraEdge.left => EdgeInsets.only(left: cameraStripRect.width),
-      CoverCameraEdge.bottom => EdgeInsets.only(bottom: cameraStripRect.height),
-      CoverCameraEdge.top => EdgeInsets.only(top: cameraStripRect.height),
-      CoverCameraEdge.none => EdgeInsets.zero,
-    };
-  }
+  EdgeInsets get oskInsets => _toEdgeInsets(metrics.oskInsets);
 
   /// Extra horizontal insets for the top status bar in top-camera landscape so
   /// clock and status icons stay inside the unobstructed corner beside the
   /// physical lenses.
-  ({double left, double right}) get statusBarHorizontalInsets {
-    if (!active || cameraEdge != CoverCameraEdge.top) {
-      return (left: 0.0, right: 0.0);
-    }
-    final lensCenterX = cameraLensRect.center.dx;
-    if (lensCenterX >= viewportSize.width / 2.0) {
-      final rightAvoid = (viewportSize.width - cameraLensRect.left)
-          .clamp(0.0, viewportSize.width)
-          .toDouble();
-      return (left: 0.0, right: rightAvoid);
-    }
-    final leftAvoid = cameraLensRect.right
-        .clamp(0.0, viewportSize.width)
-        .toDouble();
-    return (left: leftAvoid, right: 0.0);
-  }
+  ({double left, double right}) get statusBarHorizontalInsets =>
+      metrics.statusBarHorizontalInsets;
 
   /// Pure geometry resolver shared by runtime widgets and unit tests.
   static CoverScreenGeometry resolve({
@@ -259,193 +161,170 @@ class CoverScreenGeometry {
     required DenialOutputTransform transform,
     Map<String, String>? environment,
   }) {
-    if (!isCover || viewportSize.width <= 0 || viewportSize.height <= 0) {
-      return inactive;
-    }
-    final env = environment ?? Platform.environment;
-    final edgeOverride = parseCoverCameraEdgeOverride(env[coverCutoutEdgeEnv]);
-    if (edgeOverride == CoverCameraEdge.none) {
-      return inactive;
-    }
-    final percent = parseCoverCameraPercentOverride(
-      env[coverCutoutPercentEnv],
-    );
-    final stripFraction = (percent / 100.0).clamp(0.0, 0.80).toDouble();
-    if (stripFraction <= 0.0) {
-      return inactive;
-    }
-
-    final transformEdge = coverCameraEdgeForTransform(transform);
-    final edge = edgeOverride ?? transformEdge;
-    final w = viewportSize.width;
-    final h = viewportSize.height;
-
-    final double stripW = (w * stripFraction).roundToDouble().clamp(
-      0.0,
-      math.max(0.0, w - 1.0),
-    );
-    final double stripH = (h * stripFraction).roundToDouble().clamp(
-      0.0,
-      math.max(0.0, h - 1.0),
-    );
-
-    final Rect stripRect = switch (edge) {
-      CoverCameraEdge.right => Rect.fromLTRB(w - stripW, 0, w, h),
-      CoverCameraEdge.left => Rect.fromLTRB(0, 0, stripW, h),
-      CoverCameraEdge.top => Rect.fromLTRB(0, 0, w, stripH),
-      CoverCameraEdge.bottom => Rect.fromLTRB(0, h - stripH, w, h),
-      CoverCameraEdge.none => Rect.zero,
-    };
-
-    final EdgeInsets safeInsets = switch (edge) {
-      CoverCameraEdge.right => EdgeInsets.only(right: stripW),
-      CoverCameraEdge.left => EdgeInsets.only(left: stripW),
-      CoverCameraEdge.top => EdgeInsets.only(top: stripH),
-      CoverCameraEdge.bottom => EdgeInsets.only(bottom: stripH),
-      CoverCameraEdge.none => EdgeInsets.zero,
-    };
-
-    final Rect appRect = Rect.fromLTRB(
-      safeInsets.left,
-      safeInsets.top,
-      math.max(safeInsets.left + 1.0, w - safeInsets.right),
-      math.max(safeInsets.top + 1.0, h - safeInsets.bottom),
-    );
-
-    // Compute exact safe vs lens sub-rectangles inside the camera strip.
-    // When using the natural transform (no manual edge pin), project directly
-    // through `DenialOutputTransform.nativeRectToLogical` from the physical
-    // MIX Flip 2 native layout:
-    //   - camera column: x in [0, stripFraction], y in [0, 1]
-    //   - lenses:        x in [0, stripFraction], y in [0, 1 - safeSpan]
-    //   - safe header:   x in [0, stripFraction], y in [1 - safeSpan, 1]
-    final Rect safeRect;
-    final Rect lensRect;
-    if (edgeOverride == null || edgeOverride == transformEdge) {
-      final normSafe = transform.nativeRectToLogical(
-        Rect.fromLTRB(
-          0.0,
-          1.0 - coverCameraSafeSpanFraction,
-          stripFraction,
-          1.0,
-        ),
-      );
-      final normLens = transform.nativeRectToLogical(
-        Rect.fromLTRB(
-          0.0,
-          0.0,
-          stripFraction,
-          1.0 - coverCameraSafeSpanFraction,
-        ),
-      );
-      safeRect = Rect.fromLTRB(
-        normSafe.left * w,
-        normSafe.top * h,
-        normSafe.right * w,
-        normSafe.bottom * h,
-      ).intersect(stripRect);
-      lensRect = Rect.fromLTRB(
-        normLens.left * w,
-        normLens.top * h,
-        normLens.right * w,
-        normLens.bottom * h,
-      ).intersect(stripRect);
-    } else {
-      // Manual edge override fallback: follow canonical FlipDuo gravity per edge.
-      final safeY = h * coverCameraSafeSpanFraction;
-      final safeX = w * coverCameraSafeSpanFraction;
-      switch (edge) {
-        case CoverCameraEdge.right:
-          safeRect = Rect.fromLTRB(stripRect.left, 0, stripRect.right, safeY);
-          lensRect = Rect.fromLTRB(stripRect.left, safeY, stripRect.right, h);
-        case CoverCameraEdge.left:
-          lensRect = Rect.fromLTRB(
-            stripRect.left,
-            0,
-            stripRect.right,
-            h - safeY,
-          );
-          safeRect = Rect.fromLTRB(
-            stripRect.left,
-            h - safeY,
-            stripRect.right,
-            h,
-          );
-        case CoverCameraEdge.top:
-          safeRect = Rect.fromLTRB(0, stripRect.top, safeX, stripRect.bottom);
-          lensRect = Rect.fromLTRB(
-            safeX,
-            stripRect.top,
-            w,
-            stripRect.bottom,
-          );
-        case CoverCameraEdge.bottom:
-          lensRect = Rect.fromLTRB(
-            0,
-            stripRect.top,
-            w - safeX,
-            stripRect.bottom,
-          );
-          safeRect = Rect.fromLTRB(
-            w - safeX,
-            stripRect.top,
-            w,
-            stripRect.bottom,
-          );
-        case CoverCameraEdge.none:
-          safeRect = Rect.zero;
-          lensRect = Rect.zero;
-      }
-    }
-
-    final shortSide = math.min(w, h);
-    final seamRadius = (shortSide * coverAppSeamCornerRatio)
-        .clamp(12.0, 28.0)
-        .toDouble();
-
-    return CoverScreenGeometry(
-      viewportSize: viewportSize,
-      cameraEdge: edge,
-      stripFraction: stripFraction,
-      cameraStripRect: stripRect,
-      cameraSafeRect: safeRect,
-      cameraLensRect: lensRect,
-      appContentRect: appRect,
-      safeAreaInsets: safeInsets,
-      appSeamCornerRadius: seamRadius,
+    return CoverScreenGeometry.fromMetrics(
+      CoverScreenMetrics.resolve(
+        viewportSize: CoverSize(viewportSize.width, viewportSize.height),
+        isCover: isCover,
+        transform: _toCoverTransform(transform),
+        environment: environment,
+      ),
     );
   }
 
   @override
   bool operator ==(Object other) =>
-      other is CoverScreenGeometry &&
-      other.viewportSize == viewportSize &&
-      other.cameraEdge == cameraEdge &&
-      other.stripFraction == stripFraction &&
-      other.cameraStripRect == cameraStripRect &&
-      other.cameraSafeRect == cameraSafeRect &&
-      other.cameraLensRect == cameraLensRect &&
-      other.appContentRect == appContentRect &&
-      other.safeAreaInsets == safeAreaInsets &&
-      other.appSeamCornerRadius == appSeamCornerRadius;
+      other is CoverScreenGeometry && other.metrics == metrics;
 
   @override
-  int get hashCode => Object.hash(
-    viewportSize,
-    cameraEdge,
-    stripFraction,
-    cameraStripRect,
-    cameraSafeRect,
-    cameraLensRect,
-    appContentRect,
-    safeAreaInsets,
-    appSeamCornerRadius,
+  int get hashCode => metrics.hashCode;
+}
+
+/// Computes the unified cover-aware OSK height shared across
+/// `_EdgePanelLayerState._measure()`, `KeyboardLift`, `_EdgePanelSheet`,
+/// `_EdgePanelScrollStrip`, and `ReferenceInputLayoutCoordinator`.
+double coverEdgePanelHeight(
+  Size viewportSize,
+  CoverScreenGeometry cover, {
+  required bool shortcuts,
+  required OskShape shape,
+}) {
+  final effectiveSize = cover.active ? cover.appContentRect.size : viewportSize;
+  final rawHeight = ReferenceShellMetrics.edgePanelHeight(
+    effectiveSize,
+    shortcuts: shortcuts,
+    shape: shape,
   );
+  return resolveCoverEdgePanelHeight(
+    cover: cover.metrics,
+    rawHeight: rawHeight,
+  );
+}
+
+/// Computes the exact screen-space rectangle of the on-screen keyboard across
+/// all four cover rotations (including lifting above the bottom camera band in
+/// `rotate270`), matching `_EdgePanelSheet` 1:1.
+Rect coverEdgePanelRect(
+  Size viewportSize,
+  CoverScreenGeometry cover,
+  double progress, {
+  required bool shortcuts,
+  required OskShape shape,
+}) {
+  final panelHeight = coverEdgePanelHeight(
+    viewportSize,
+    cover,
+    shortcuts: shortcuts,
+    shape: shape,
+  );
+  return _toRect(
+    resolveCoverEdgePanelRect(
+      cover: cover.metrics,
+      viewportSize: CoverSize(viewportSize.width, viewportSize.height),
+      panelHeight: panelHeight,
+      progress: progress,
+    ),
+  );
+}
+
+/// Computes the exact screen-space rectangle of the keyboard viewport scroll
+/// strip so it remains inside the cover safe application area above the OSK.
+Rect coverEdgePanelScrollStripRect(
+  Size viewportSize,
+  CoverScreenGeometry cover, {
+  required bool shortcuts,
+  required OskShape shape,
+}) {
+  final panelHeight = coverEdgePanelHeight(
+    viewportSize,
+    cover,
+    shortcuts: shortcuts,
+    shape: shape,
+  );
+  return _toRect(
+    resolveCoverEdgePanelScrollStripRect(
+      cover: cover.metrics,
+      viewportSize: CoverSize(viewportSize.width, viewportSize.height),
+      panelHeight: panelHeight,
+      stripWidth: ReferenceShellMetrics.edgePanelScrollStripWidth,
+    ),
+  );
+}
+
+/// Tracks `DSI-2`'s live compositor transform and refreshes whenever the
+/// display layout changes (lid toggle or screen rotation).
+final coverOutputTransformProvider =
+    NotifierProvider<CoverOutputTransformNotifier, DenialOutputTransform>(
+      CoverOutputTransformNotifier.new,
+    );
+
+class CoverOutputTransformNotifier extends Notifier<DenialOutputTransform> {
+  int _generation = 0;
+
+  @override
+  DenialOutputTransform build() {
+    final layout = ref.watch(displayLayoutProvider);
+    if (layout != null) {
+      CoverScreenRuntimeTracker.latestLayout = layout;
+    }
+    final fromConfig = ref.watch(
+      outputConfigurationProvider.select((s) {
+        final outputs = s.configuration?.outputs;
+        if (outputs == null) return null;
+        for (final output in outputs) {
+          if (output.name == coverPanelOutputName) {
+            return output.transform;
+          }
+        }
+        return null;
+      }),
+    );
+    final initial =
+        fromConfig ??
+        CoverScreenRuntimeTracker.latestTransform ??
+        DenialOutputTransform.rotate180;
+    CoverScreenRuntimeTracker.latestTransform = initial;
+
+    final bridge = ref.watch(denialBridgeProvider);
+    final generation = ++_generation;
+    ref.onDispose(() => _generation += 1);
+    final hasCoverOutput =
+        layout == null ||
+        layout.outputs.isEmpty ||
+        layout.outputs.any((o) => o.name == coverPanelOutputName);
+    if (hasCoverOutput) {
+      unawaited(_refreshTransform(bridge, generation));
+    }
+    return initial;
+  }
+
+  Future<void> _refreshTransform(
+    DenialBridge bridge,
+    int generation,
+  ) async {
+    try {
+      final config = await bridge.readOutputConfiguration();
+      if (generation != _generation) return;
+      for (final output in config.outputs) {
+        if (output.name == coverPanelOutputName) {
+          CoverScreenRuntimeTracker.latestTransform = output.transform;
+          if (state != output.transform) {
+            state = output.transform;
+          }
+          return;
+        }
+      }
+    } on Object {
+      // Retain last known transform when bridge query is transiently unavailable.
+    }
+  }
 }
 
 /// Reactive helper for widgets inside the mobile shell stack.
 bool isCoverScreen(BuildContext context, WidgetRef ref, {Size? viewportSize}) {
   final layout = ref.watch(sceneDisplayLayoutProvider(ShellPart.of(context)));
+  if (layout != null) {
+    CoverScreenRuntimeTracker.latestLayout = layout;
+  }
   return isCoverScreenViewport(
     viewportSize ?? MediaQuery.sizeOf(context),
     layout,
@@ -455,19 +334,7 @@ bool isCoverScreen(BuildContext context, WidgetRef ref, {Size? viewportSize}) {
 /// Current compositor transform of `DSI-2`, defaulting to `rotate180` (closed
 /// upright handheld on MIX Flip 2) while output metadata is still hydrating.
 DenialOutputTransform coverOutputTransform(WidgetRef ref) {
-  final transform = ref.watch(
-    outputConfigurationProvider.select((state) {
-      final outputs = state.configuration?.outputs;
-      if (outputs == null) return null;
-      for (final output in outputs) {
-        if (output.name == coverPanelOutputName) {
-          return output.transform;
-        }
-      }
-      return null;
-    }),
-  );
-  return transform ?? DenialOutputTransform.rotate180;
+  return ref.watch(coverOutputTransformProvider);
 }
 
 /// Reactive resolved [CoverScreenGeometry] for the active viewport.
@@ -486,34 +353,28 @@ CoverScreenGeometry coverScreenGeometry(
   );
 }
 
-/// Normalizes a modem technology string into a compact radio label for the
-/// FlipDuo-style trio indicator (`5GA`, `5G`, `4G`, `3G`, `2G`).
-String normalizeCoverRadioLabel(String raw) {
-  final value = raw.trim().toLowerCase();
-  if (value.isEmpty) return '';
-  if (value == '5ga' ||
-      value == '5g-a' ||
-      value == '5g+' ||
-      value == 'nr-ca' ||
-      value == 'nr_ca') {
-    return '5GA';
+/// Non-reactive snapshot of [CoverScreenGeometry] safe for lifecycle hooks
+/// (`didChangeDependencies`, gesture callbacks, `_measure()`).
+CoverScreenGeometry readCoverScreenGeometry(
+  BuildContext context,
+  WidgetRef ref, {
+  Size? viewportSize,
+}) {
+  final size = viewportSize ?? MediaQuery.sizeOf(context);
+  final layout = ref.read(sceneDisplayLayoutProvider(ShellPart.of(context)));
+  if (layout != null) {
+    CoverScreenRuntimeTracker.latestLayout = layout;
   }
-  if (value.contains('5g') || value.contains('nr')) return '5G';
-  if (value.contains('4g') || value.contains('lte')) return '4G';
-  if (value.contains('3g') ||
-      value.contains('umts') ||
-      value.contains('hspa') ||
-      value.contains('wcdma')) {
-    return '3G';
+  if (!isCoverScreenViewport(size, layout)) {
+    return CoverScreenGeometry.inactive;
   }
-  if (value.contains('2g') ||
-      value.contains('gsm') ||
-      value.contains('edge') ||
-      value.contains('gprs')) {
-    return '2G';
-  }
-  final upper = raw.trim().toUpperCase();
-  return upper.length <= 4 ? upper : upper.substring(0, 4);
+  final transform = ref.read(coverOutputTransformProvider);
+  CoverScreenRuntimeTracker.latestTransform = transform;
+  return CoverScreenGeometry.resolve(
+    viewportSize: size,
+    isCover: true,
+    transform: transform,
+  );
 }
 
 /// Immutable status snapshot fed to [CoverTrioStatusPainter] from live Denial
@@ -934,26 +795,43 @@ class CoverCameraStatusHeader extends ConsumerWidget {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             final height = constraints.maxHeight;
-            final horizontalPad = (width * 0.08).clamp(6.0, 16.0);
-            final verticalPad = (height * 0.06).clamp(8.0, 18.0);
-            final trioSide = math
-                .min(width - horizontalPad * 2, height * 0.42)
-                .clamp(38.0, 86.0);
-            final clockSize = (width * 0.30).clamp(22.0, 44.0);
-            final dateSize = (width * 0.115).clamp(11.0, 16.0);
+            if (!width.isFinite ||
+                !height.isFinite ||
+                width <= 0.0 ||
+                height <= 0.0) {
+              return const SizedBox.shrink();
+            }
+            final horizontalPad = (width * 0.08).clamp(2.0, 16.0);
+            final verticalPad = (height * 0.06).clamp(2.0, 18.0);
+            final innerW = math.max(0.0, width - horizontalPad * 2);
+            final innerH = math.max(0.0, height - verticalPad * 2);
+            if (innerW <= 0.0 || innerH <= 0.0) {
+              return const SizedBox.shrink();
+            }
+            final rawTrioSide = math.min(innerW, innerH * 0.42);
+            final showTrio = rawTrioSide >= 24.0 && innerH >= 52.0;
+            final trioSide = showTrio
+                ? rawTrioSide.clamp(24.0, 86.0).toDouble()
+                : 0.0;
+            final clockSize = (width * 0.30).clamp(12.0, 44.0);
+            final dateSize = (width * 0.115).clamp(9.0, 16.0);
 
             return Padding(
               padding: EdgeInsets.symmetric(
                 horizontal: horizontalPad,
                 vertical: verticalPad,
               ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Flexible(
+              child: SizedBox(
+                width: innerW,
+                height: innerH,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: innerW,
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         FittedBox(
@@ -974,7 +852,7 @@ class CoverCameraStatusHeader extends ConsumerWidget {
                             ),
                           ),
                         ),
-                        SizedBox(height: (height * 0.025).clamp(3.0, 8.0)),
+                        SizedBox(height: (innerH * 0.025).clamp(2.0, 8.0)),
                         FittedBox(
                           fit: BoxFit.scaleDown,
                           child: Text(
@@ -990,22 +868,25 @@ class CoverCameraStatusHeader extends ConsumerWidget {
                             ),
                           ),
                         ),
+                        if (showTrio) ...[
+                          SizedBox(height: (innerH * 0.06).clamp(4.0, 14.0)),
+                          SizedBox(
+                            width: trioSide,
+                            height: trioSide,
+                            child: RepaintBoundary(
+                              child: CustomPaint(
+                                painter: CoverTrioStatusPainter(
+                                  snapshot: trio,
+                                  ink: _primaryInk,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
-                  SizedBox(
-                    width: trioSide,
-                    height: trioSide,
-                    child: RepaintBoundary(
-                      child: CustomPaint(
-                        painter: CoverTrioStatusPainter(
-                          snapshot: trio,
-                          ink: _primaryInk,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             );
           },

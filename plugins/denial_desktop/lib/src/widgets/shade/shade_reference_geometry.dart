@@ -30,10 +30,15 @@ class ShadeReferenceGeometry extends InheritedWidget {
   const ShadeReferenceGeometry({
     super.key,
     required this.scale,
+    this.isCover = false,
     required super.child,
   });
 
   final double scale;
+
+  /// Whether the enclosing viewport is the outer cover screen (`DSI-2`),
+  /// evaluated against the physical screen before reference scaling.
+  final bool isCover;
 
   /// A landscape shade's columns and tiles against a phone's.
   static const double landscapeGrowth = 1.5;
@@ -53,9 +58,15 @@ class ShadeReferenceGeometry extends InheritedWidget {
   static double tileIconScaleOf(BuildContext context) =>
       1.25 * inverseScaleOf(context);
 
+  static bool isCoverOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<ShadeReferenceGeometry>()
+          ?.isCover ??
+      false;
+
   @override
   bool updateShouldNotify(ShadeReferenceGeometry oldWidget) =>
-      scale != oldWidget.scale;
+      scale != oldWidget.scale || isCover != oldWidget.isCover;
 }
 
 /// The status-bar clock grows into the open shade's header and carries the
@@ -75,6 +86,13 @@ abstract final class ShadeHeaderClock {
   /// Start edge of the expanded block, in reference units, so the clock
   /// lines up with the quick-settings tiles.
   static const double inset = 28;
+
+  /// Compact start edge on the outer cover screen (`DSI-2`), aligned with the
+  /// cover quick-settings tile inset.
+  static const double coverInset = 18;
+
+  static double insetFor({required bool isCover}) =>
+      isCover ? coverInset : inset;
 
   /// Reference-unit gap between the status row and the header block.
   static const double statusGap = 12;
@@ -147,7 +165,11 @@ class ShadeReferenceViewport extends ConsumerWidget {
                   size: referenceSize,
                   child: MediaQuery(
                     data: referenceMedia,
-                    child: ShadeReferenceGeometry(scale: scale, child: child),
+                    child: ShadeReferenceGeometry(
+                      scale: scale,
+                      isCover: cover.active,
+                      child: child,
+                    ),
                   ),
                 ),
               ),
