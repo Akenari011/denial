@@ -612,18 +612,25 @@ pub(super) fn apply_output_power_requests(
             // recreates the surface on this inactive CRTC, so
             // `prepare_reconfiguration()` still matches `scheduler.pipelines`
             // and `drm.get_crtc().mode()` stays None for `ScanoutOrigin::Create`.
-            for &(output, scanout_index) in &power_on {
-                events.dpms_topology.note_wake(output, Instant::now());
-                events.topology_dirty = true;
-                power_changed = true;
-                events.output_control_dirty = true;
-                info!(
-                    output = scanouts[scanout_index].output.name,
-                    "scheduled full KMS/Flutter rebuild to wake cover output"
-                );
+            //
+            // Do NOT set `output_control_dirty` here: `synchronize_power_policy`
+            // short-circuits the main loop (`continue`) when `output_control_dirty`
+            // flips false -> true, which would starve `take_topology_reconfiguration_request`
+            // and livelock while `scanouts[i].powered` stays false. `apply_hotplug_topology`
+            // marks `output_control_dirty = true` once the rebuild commits.
+            if !(events.force_recreate_scanouts && events.kms_reconfigure_requested) {
+                for &(output, scanout_index) in &power_on {
+                    events.dpms_topology.note_wake(output, Instant::now());
+                    events.topology_dirty = true;
+                    power_changed = true;
+                    info!(
+                        output = scanouts[scanout_index].output.name,
+                        "scheduled full KMS/Flutter rebuild to wake cover output"
+                    );
+                }
+                events.force_recreate_scanouts = true;
+                events.kms_reconfigure_requested = true;
             }
-            events.force_recreate_scanouts = true;
-            events.kms_reconfigure_requested = true;
         } else {
             // Resume Flutter to build the lock UI, but KMS remains off until a
             // frame tagged after its layout acknowledgement passes the wake gate.
