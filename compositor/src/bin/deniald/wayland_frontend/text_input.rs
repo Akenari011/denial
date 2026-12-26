@@ -527,6 +527,70 @@ where
             .find(|instance| &instance.id == active && instance.entered)
             .map(|instance| (instance.id.clone(), instance.serial))
     }
+
+    fn active_software_keyboard_state(
+        &self,
+        activation_serial: u64,
+    ) -> Option<SoftwareKeyboardState> {
+        let active = self.active.as_ref()?;
+        let instance = self
+            .instances
+            .iter()
+            .find(|instance| &instance.id == active && instance.entered)?;
+        let (content_hint, content_purpose) = instance.current.content_type.unwrap_or_default();
+        let (text_before_cursor, text_before_cursor_at_start) = before_cursor_tail(
+            instance
+                .current
+                .surrounding
+                .as_ref()
+                .map(|s| (s.text.as_str(), s.cursor, s.anchor)),
+            content_hint,
+            content_purpose,
+        );
+        let has_submit = instance.version >= 2
+            && instance
+                .current
+                .available_actions
+                .contains(&(zwp_text_input_v3::Action::Submit as u32));
+        let enter_action = if instance.current.enter_action != TextInputEnterAction::Default {
+            instance.current.enter_action
+        } else if has_submit {
+            if content_purpose == ContentPurpose::Url as u32 {
+                TextInputEnterAction::Go
+            } else {
+                TextInputEnterAction::Done
+            }
+        } else if zwp_text_input_v3::ContentHint::from_bits_truncate(content_hint)
+            .contains(zwp_text_input_v3::ContentHint::Multiline)
+        {
+            TextInputEnterAction::Newline
+        } else {
+            TextInputEnterAction::Default
+        };
+        let selection_serial = if self.had_selection {
+            self.selection_serial | WAYLAND_SELECTION_SERIAL_TAG
+        } else {
+            0
+        };
+        Some(SoftwareKeyboardState {
+            active: true,
+            input_panel_visible: instance.input_panel_visible_hint.unwrap_or(true)
+                && !instance.touch_dismissed,
+            legacy: false,
+            content_hint,
+            content_purpose,
+            activation_serial,
+            // The frontend, which owns the input method, fills it in.
+            input_method: false,
+            text_before_cursor,
+            text_before_cursor_at_start,
+            enter_action,
+            selection_serial,
+            selection_editable: selection_serial != 0
+                && content_purpose != ContentPurpose::Terminal as u32,
+            selection_rect: None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -991,70 +1055,9 @@ impl TextInputManager {
     }
 
     fn wayland_software_keyboard_state(&self) -> SoftwareKeyboardState {
-        let Some(active) = self.sessions.active.as_ref() else {
-            return self.legacy_software_keyboard_state();
-        };
-        let Some(instance) = self
-            .sessions
-            .instances
-            .iter()
-            .find(|instance| &instance.id == active && instance.entered)
-        else {
-            return self.legacy_software_keyboard_state();
-        };
-        let (content_hint, content_purpose) = instance.current.content_type.unwrap_or_default();
-        let (text_before_cursor, text_before_cursor_at_start) = before_cursor_tail(
-            instance
-                .current
-                .surrounding
-                .as_ref()
-                .map(|s| (s.text.as_str(), s.cursor, s.anchor)),
-            content_hint,
-            content_purpose,
-        );
-        let has_submit = instance.version >= 2
-            && instance
-                .current
-                .available_actions
-                .contains(&(zwp_text_input_v3::Action::Submit as u32));
-        let enter_action = if instance.current.enter_action != TextInputEnterAction::Default {
-            instance.current.enter_action
-        } else if has_submit {
-            if content_purpose == ContentPurpose::Url as u32 {
-                TextInputEnterAction::Go
-            } else {
-                TextInputEnterAction::Done
-            }
-        } else if zwp_text_input_v3::ContentHint::from_bits_truncate(content_hint)
-            .contains(zwp_text_input_v3::ContentHint::Multiline)
-        {
-            TextInputEnterAction::Newline
-        } else {
-            TextInputEnterAction::Default
-        };
-        let selection_serial = if self.sessions.had_selection {
-            self.sessions.selection_serial | WAYLAND_SELECTION_SERIAL_TAG
-        } else {
-            0
-        };
-        SoftwareKeyboardState {
-            active: true,
-            input_panel_visible: instance.input_panel_visible_hint.unwrap_or(true)
-                && !instance.touch_dismissed,
-            legacy: false,
-            content_hint,
-            content_purpose,
-            activation_serial: self.keyboard_activation_serial(),
-            // The frontend, which owns the input method, fills it in.
-            input_method: false,
-            text_before_cursor,
-            text_before_cursor_at_start,
-            enter_action,
-            selection_serial,
-            selection_editable: selection_serial != 0
-                && content_purpose != ContentPurpose::Terminal as u32,
-            selection_rect: None,
-        }
+        self.sessions
+            .active_software_keyboard_state(self.keyboard_activation_serial())
+            .unwrap_or_else(|| self.legacy_software_keyboard_state())
     }
 
     fn legacy_software_keyboard_state(&self) -> SoftwareKeyboardState {
@@ -2080,5 +2083,131 @@ mod tests {
         sessions.set_content_type(&1, 0, ContentPurpose::Password as u32);
         sessions.commit(&1);
         assert!(!sessions.had_selection);
+    }
+
+    #[test]
+    fn droidloom_dismiss_disable_and_reopen_cycles_restore_panel_state() {
+        let mut sessions = focused();
+        let mut broker = TextSessionBroker::default();
+        broker.set_seat_focus(SeatFocusKind::Wayland);
+
+        let mut prev_activation_serial = 0u64;
+        for round in 1..=3u64 {
+            // User taps the Android input field.
+            broker.note_client_touch(sessions.begin_touch_authorization());
+            sessions.request_enablement(&1, true);
+            sessions.set_content_type(&1, 0, ContentPurpose::Normal as u32);
+            assert_eq!(sessions.commit(&1), CommitEffect::Activated);
+
+            let serial = broker
+                .activation_serial
+                .wrapping_add(sessions.activation_serial);
+            assert_eq!(serial, round);
+            assert!(serial > prev_activation_serial);
+            prev_activation_serial = serial;
+
+            let state = sessions
+                .active_software_keyboard_state(serial)
+                .expect("active editor state after enable + commit");
+            assert!(state.active);
+            assert!(state.input_panel_visible);
+            assert!(!sessions.instances[0].touch_dismissed);
+
+            // User dismisses the OSK -> panel feedback -> dismiss touch auth.
+            assert!(broker.take_panel_dismissal(&state, serial));
+            assert!(!broker.take_panel_dismissal(&state, serial));
+            assert!(sessions.active_serial().is_some());
+            sessions.dismiss_touch_authorization();
+            broker.legacy_touch_keyboard = false;
+
+            let dismissed_state = sessions
+                .active_software_keyboard_state(serial)
+                .expect("active editor remains until Droidloom sends disable");
+            assert!(dismissed_state.active);
+            assert!(!dismissed_state.input_panel_visible);
+            assert!(sessions.instances[0].touch_dismissed);
+
+            // Droidloom receives denial_text_input_panel_v1.dismissed and
+            // responds with zwp_text_input_v3.disable() + commit().
+            sessions.request_enablement(&1, false);
+            assert_eq!(sessions.commit(&1), CommitEffect::Deactivated);
+            assert_eq!(sessions.active, None);
+            assert!(sessions.instances[0].touch_dismissed);
+            assert!(sessions.active_software_keyboard_state(serial).is_none());
+        }
+
+        // Reopen once more after 3 full dismiss/disable cycles.
+        broker.note_client_touch(sessions.begin_touch_authorization());
+        sessions.request_enablement(&1, true);
+        assert_eq!(sessions.commit(&1), CommitEffect::Activated);
+        let final_serial = broker
+            .activation_serial
+            .wrapping_add(sessions.activation_serial);
+        assert_eq!(final_serial, 4);
+        let final_state = sessions
+            .active_software_keyboard_state(final_serial)
+            .expect("editor state restored on reopen");
+        assert!(final_state.active);
+        assert!(final_state.input_panel_visible);
+        assert!(!sessions.instances[0].touch_dismissed);
+    }
+
+    #[test]
+    fn native_wayland_dismiss_and_reopen_without_disable_restores_panel_state() {
+        let mut sessions = focused();
+        let mut broker = TextSessionBroker::default();
+        broker.set_seat_focus(SeatFocusKind::Wayland);
+
+        // Initial activation.
+        broker.note_client_touch(sessions.begin_touch_authorization());
+        enable(&mut sessions);
+        let serial1 = broker
+            .activation_serial
+            .wrapping_add(sessions.activation_serial);
+        assert_eq!(serial1, 1);
+        let state1 = sessions
+            .active_software_keyboard_state(serial1)
+            .expect("initial active state");
+        assert!(state1.input_panel_visible);
+
+        // Dismiss panel without the client sending disable.
+        assert!(broker.take_panel_dismissal(&state1, serial1));
+        sessions.dismiss_touch_authorization();
+        let dismissed = sessions
+            .active_software_keyboard_state(serial1)
+            .expect("editor remains active for native Wayland client");
+        assert!(!dismissed.input_panel_visible);
+        assert!(sessions.instances[0].touch_dismissed);
+
+        // Reopen path A: tap + client sends content_type update + commit.
+        broker.note_client_touch(sessions.begin_touch_authorization());
+        sessions.set_content_type(&1, 0, ContentPurpose::Normal as u32);
+        assert_eq!(sessions.commit(&1), CommitEffect::Updated);
+        let serial2 = broker
+            .activation_serial
+            .wrapping_add(sessions.activation_serial);
+        assert_eq!(serial2, 2);
+        let state2 = sessions
+            .active_software_keyboard_state(serial2)
+            .expect("panel restored via update commit");
+        assert!(state2.active);
+        assert!(state2.input_panel_visible);
+        assert!(!sessions.instances[0].touch_dismissed);
+
+        // Dismiss again, then reopen path B: tap + client sends enable + commit.
+        assert!(broker.take_panel_dismissal(&state2, serial2));
+        sessions.dismiss_touch_authorization();
+        broker.note_client_touch(sessions.begin_touch_authorization());
+        enable(&mut sessions);
+        let serial3 = broker
+            .activation_serial
+            .wrapping_add(sessions.activation_serial);
+        assert_eq!(serial3, 3);
+        let state3 = sessions
+            .active_software_keyboard_state(serial3)
+            .expect("panel restored via enable commit");
+        assert!(state3.active);
+        assert!(state3.input_panel_visible);
+        assert!(!sessions.instances[0].touch_dismissed);
     }
 }

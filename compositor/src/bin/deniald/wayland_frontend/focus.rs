@@ -608,26 +608,57 @@ pub(super) fn clear_keyboard_focus(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum KeyboardFocusAction {
+    DeferForShell,
+    ClearFocus,
+    SetFocus,
+}
+
+fn classify_keyboard_focus_request(
+    shell_captures_keyboard: bool,
+    has_focus_target: bool,
+) -> KeyboardFocusAction {
+    if shell_captures_keyboard {
+        KeyboardFocusAction::DeferForShell
+    } else if has_focus_target {
+        KeyboardFocusAction::SetFocus
+    } else {
+        KeyboardFocusAction::ClearFocus
+    }
+}
+
 /// Request a client keyboard target without violating shell ownership.
 ///
 /// Window activation can race the Flutter layout update which releases an
 /// overlay. While the shell still captures the keyboard, retain the newest
 /// client target for the handoff instead of sending it an early `enter`.
+///
+/// When clearing focus (`None`) outside shell capture, route through
+/// [`clear_keyboard_focus`] so `SeatHandler::focus_changed(None)` is always
+/// published to `text_input` and `input_method`, preventing split-brain state
+/// where `wl_keyboard` has no focus while `text_input` remains active.
 pub(super) fn request_keyboard_focus(
     state: &mut RuntimeState,
     keyboard: &KeyboardHandle<RuntimeState>,
     focus: Option<KeyboardFocusTarget>,
     serial: Serial,
 ) {
-    if state
+    let shell_captures_keyboard = state
         .wayland
         .as_ref()
-        .is_some_and(|frontend| frontend.text_input.shell_captures_keyboard())
-    {
-        state.frontend_mut().shell_keyboard_focus = focus;
-        return;
+        .is_some_and(|frontend| frontend.text_input.shell_captures_keyboard());
+    match classify_keyboard_focus_request(shell_captures_keyboard, focus.is_some()) {
+        KeyboardFocusAction::DeferForShell => {
+            state.frontend_mut().shell_keyboard_focus = focus;
+        }
+        KeyboardFocusAction::ClearFocus => {
+            clear_keyboard_focus(state, keyboard, serial);
+        }
+        KeyboardFocusAction::SetFocus => {
+            keyboard.set_focus(state, focus, serial);
+        }
     }
-    keyboard.set_focus(state, focus, serial);
 }
 
 pub(in super::super) fn suspend_keyboard_focus_for_shell(state: &mut RuntimeState) {
@@ -679,6 +710,35 @@ pub(in super::super) fn restore_shell_keyboard_focus(state: &mut RuntimeState) {
             &keyboard,
             focus,
             smithay::utils::SERIAL_COUNTER.next_serial(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyboardFocusAction, classify_keyboard_focus_request};
+
+    #[test]
+    fn none_focus_routes_through_clear_keyboard_focus_when_shell_does_not_capture() {
+        assert_eq!(
+            classify_keyboard_focus_request(false, false),
+            KeyboardFocusAction::ClearFocus
+        );
+        assert_eq!(
+            classify_keyboard_focus_request(false, true),
+            KeyboardFocusAction::SetFocus
+        );
+    }
+
+    #[test]
+    fn shell_capture_defers_both_some_and_none_focus_targets() {
+        assert_eq!(
+            classify_keyboard_focus_request(true, false),
+            KeyboardFocusAction::DeferForShell
+        );
+        assert_eq!(
+            classify_keyboard_focus_request(true, true),
+            KeyboardFocusAction::DeferForShell
         );
     }
 }

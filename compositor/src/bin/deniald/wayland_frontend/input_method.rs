@@ -325,6 +325,17 @@ pub(super) fn forward_key(
     keyboard.input_forward(state, keycode, key_state, serial, time, mods_changed);
 }
 
+fn virtual_keyboard_key_time(_client_time: u32, now: InputTime) -> InputTime {
+    // Virtual-keyboard clients do not guarantee a clock aligned with the
+    // compositor's monotonic clock, and fcitx5's WaylandIMInputContextV2
+    // caches a persistent `time_` across deactivate/activate cycles while
+    // ignoring ForwardKeyEvent::time(). Passing either 0 or a stale cached
+    // non-zero timestamp through zwp_input_timestamps_v1 causes Droidloom /
+    // Android's InputDispatcher::isStaleEvent() to silently drop forwarded
+    // keys while zwp_text_input_v3.commit_string continues to work.
+    now
+}
+
 fn forward_virtual_key(
     keyboard: &KeyboardHandle<RuntimeState>,
     state: &mut RuntimeState,
@@ -334,9 +345,10 @@ fn forward_virtual_key(
 ) {
     // The physical event has already updated the seat's XKB state before the
     // input method received it. Forwarding here deliberately bypasses both
-    // that update and input-method routing, preventing an IM -> virtual
-    // keyboard -> IM loop while preserving the original modifier state.
-    keyboard.input_forward(
+    // that update, any active keyboard grab, and input-method routing,
+    // preventing an IM -> virtual keyboard -> IM loop or grab interception
+    // while preserving the original modifier state.
+    keyboard.input_forward_bypassing_grab(
         state,
         Keycode::new(keycode + XKB_KEYCODE_OFFSET),
         key_state,
@@ -1041,6 +1053,11 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData> for RuntimeState {
                         .accepts_virtual_keyboard(resource)
                         .then(|| frontend.seat.get_keyboard())?
                 }) else {
+                    debug!(
+                        key,
+                        ?key_state,
+                        "ignoring key from inactive virtual keyboard"
+                    );
                     return;
                 };
                 let action = {
@@ -1056,15 +1073,13 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData> for RuntimeState {
                     }
                 };
                 let CompanionKey::Forward { mask, restore } = action else {
+                    debug!(key, ?key_state, "companion key filter dropped virtual key");
                     return;
                 };
-                // fcitx stamps the keys it hands back 0, which Android
-                // takes for a stale event.
-                let time = if time == 0 {
-                    InputTime::now()
-                } else {
-                    InputTime::from_millis(time)
-                };
+                // Virtual-keyboard timestamps may be 0 or a stale cached
+                // millisecond value (for example fcitx5's persistent `time_`),
+                // either of which causes Android to drop the event as stale.
+                let time = virtual_keyboard_key_time(time, InputTime::now());
                 if let Some(mask) = mask {
                     let modifiers = with_x11_mask(&keyboard, state, mask);
                     forward_virtual_modifiers(&keyboard, state, modifiers);
@@ -1420,7 +1435,9 @@ use companion_keys::{CompanionKey, CompanionKeys};
 
 #[cfg(test)]
 mod tests {
-    use super::{EditorPublication, KeyboardRouteState};
+    use smithay::backend::input::InputTime;
+
+    use super::{EditorPublication, KeyboardRouteState, virtual_keyboard_key_time};
 
     #[test]
     fn committed_enable_reactivates_an_existing_input_method() {
@@ -1446,5 +1463,43 @@ mod tests {
         route.install_resource(2);
         assert_eq!(route.resource, Some(2));
         assert!(route.editor_active);
+    }
+
+    #[test]
+    fn virtual_keyboard_key_time_always_uses_compositor_now() {
+        let now = InputTime::from_millis(987_654);
+
+        // fcitx5 initially stamps forwarded keys with 0, then caches a
+        // persistent historical `time_` across deactivate/activate cycles.
+        // Regardless of client timestamp (0, stale non-zero, or u32::MAX),
+        // the compositor must stamp forwarded virtual keys with `now`.
+        assert_eq!(virtual_keyboard_key_time(0, now), now);
+        assert_eq!(virtual_keyboard_key_time(12_345, now), now);
+        assert_eq!(virtual_keyboard_key_time(u32::MAX, now), now);
+    }
+
+    #[test]
+    fn keyboard_route_survives_deactivate_and_reactivate_cycles() {
+        let mut route = KeyboardRouteState::<u32>::default();
+
+        for cycle in 1..=3u32 {
+            route.editor_active = true;
+            route.install_resource(cycle);
+            assert!(route.editor_active);
+            assert_eq!(route.resource, Some(cycle));
+
+            // Simulate panel dismissal -> disable -> deactivate releasing the
+            // old grab, followed by a stale destroy arriving after the next
+            // activation's grab has already been installed.
+            route.editor_active = false;
+            route.editor_active = true;
+            route.install_resource(cycle + 10);
+            route.remove_resource(&cycle);
+            assert!(route.editor_active);
+            assert_eq!(route.resource, Some(cycle + 10));
+
+            route.remove_resource(&(cycle + 10));
+            assert!(route.resource.is_none());
+        }
     }
 }
