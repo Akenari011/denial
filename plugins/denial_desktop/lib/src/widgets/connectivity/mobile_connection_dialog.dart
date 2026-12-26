@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:cupertino_ui/cupertino_ui.dart'
     show CupertinoButton, CupertinoSwitch;
 import 'package:material_ui/material_ui.dart'
@@ -151,12 +153,18 @@ class ShadeDialogFrame extends StatelessWidget {
     final view = MediaQuery.sizeOf(context);
     final landscape = view.width > view.height;
     const inset = QuickSettingsGridMetrics.gutter;
-    final width = landscape
+    final maxWidth = math.max(120.0, view.width - inset * 2);
+    final maxHeight = math.max(120.0, view.height - inset * 2);
+    final preferredWidth = landscape
         ? (view.width / 2).clamp(
             colorOsReferenceShortSide,
             colorOsReferenceShortSide * ShadeReferenceGeometry.landscapeGrowth,
           )
         : colorOsReferenceShortSide - 68;
+    final width = math.min(preferredWidth, maxWidth);
+    final resolvedHeight = height == null
+        ? null
+        : math.min(height!, maxHeight);
     final radius = BorderRadius.circular(
       theme.scaledRadius(ShadeReferenceGeometry.cardRadius) + inset,
     );
@@ -166,16 +174,24 @@ class ShadeDialogFrame extends StatelessWidget {
       child: SafeArea(
         minimum: const EdgeInsets.all(inset),
         child: Center(
-          child: Container(
-            width: width,
-            height: height,
-            decoration: BoxDecoration(
-              color: panel.withValues(alpha: panel.a.clamp(0.65, 1.0)),
-              borderRadius: radius,
-              border: Border.all(color: context.shellColors.hairlineSoft),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: maxWidth,
+              maxHeight: maxHeight,
             ),
-            padding: const EdgeInsets.all(inset),
-            child: FocusTraversalGroup(child: LayoutBuilder(builder: builder)),
+            child: Container(
+              width: width,
+              height: resolvedHeight,
+              decoration: BoxDecoration(
+                color: panel.withValues(alpha: panel.a.clamp(0.65, 1.0)),
+                borderRadius: radius,
+                border: Border.all(color: context.shellColors.hairlineSoft),
+              ),
+              padding: const EdgeInsets.all(inset),
+              child: FocusTraversalGroup(
+                child: LayoutBuilder(builder: builder),
+              ),
+            ),
           ),
         ),
       ),

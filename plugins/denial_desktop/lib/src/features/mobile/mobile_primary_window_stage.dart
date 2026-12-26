@@ -4,6 +4,9 @@ import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/motion.dart' show Motion, springTo;
 import 'package:denial_flutter_sdk/rendering.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'cover_screen_layout.dart';
 
 /// The app in front, filling the screen at rest. Whenever the apps move,
 /// the app deck draws them instead and this stage stays laid out but
@@ -11,7 +14,7 @@ import 'package:flutter/widgets.dart';
 ///
 /// A window opened over apps, such as a dialog, draws over them: [behind]
 /// holds them, the farthest first.
-class MobilePrimaryWindowStage extends StatelessWidget {
+class MobilePrimaryWindowStage extends ConsumerWidget {
   const MobilePrimaryWindowStage({
     super.key,
     required this.currentWindow,
@@ -29,36 +32,75 @@ class MobilePrimaryWindowStage extends StatelessWidget {
   /// stretched to cover the keys.
   final bool resizeApps;
 
+  static EdgeInsets _contentPaddingFor(CoverScreenGeometry cover) {
+    if (!cover.active) {
+      return const EdgeInsets.only(top: ReferenceShellMetrics.statusBarHeight);
+    }
+    if (cover.cameraEdge == CoverCameraEdge.bottom) {
+      return cover.safeAreaInsets +
+          const EdgeInsets.only(top: ReferenceShellMetrics.statusBarHeight);
+    }
+    return cover.safeAreaInsets;
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final window = currentWindow;
+    final cover = coverScreenGeometry(context, ref);
+    final contentPadding = _contentPaddingFor(cover);
     // The parent chain stays stable whether the deck or the stage shows the
     // app: rebuilding it would recreate a transparent app's glass.
-    return Opacity(
-      opacity: opacity,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          for (final app in behind)
-            WindowContentRect(
-              contentPadding: const EdgeInsets.only(
-                top: ReferenceShellMetrics.statusBarHeight,
-              ),
-              key: ValueKey<int>(app.objectId),
-              window: app,
-              fitWidth: resizeApps && app.keyboardInset,
-            ),
-          _KeyboardResizeMotion(
-            key: ValueKey<int>(window.objectId),
-            window: window,
-            fitWidth: resizeApps && window.keyboardInset,
-            // Glass would hide the apps it opened over.
-            applyBackdrop: behind.isEmpty,
+    Widget stage = Stack(
+      fit: StackFit.expand,
+      children: [
+        for (final app in behind)
+          WindowContentRect(
+            contentPadding: contentPadding,
+            key: ValueKey<int>(app.objectId),
+            window: app,
+            fitWidth: resizeApps && app.keyboardInset,
           ),
-        ],
-      ),
+        _KeyboardResizeMotion(
+          key: ValueKey<int>(window.objectId),
+          window: window,
+          contentPadding: contentPadding,
+          fitWidth: resizeApps && window.keyboardInset,
+          // Glass would hide the apps it opened over.
+          applyBackdrop: behind.isEmpty,
+        ),
+      ],
     );
+    if (cover.active) {
+      // Clip ONLY the two corners along the seam facing the pure-black camera
+      // column while preserving 1:1 output coordinates for the projected
+      // Wayland texture and keeping the display's physical outer corners intact.
+      stage = ColoredBox(
+        color: coverCameraBackdropColor,
+        child: ClipRRect(
+          clipper: _CoverAppSeamClipper(
+            rect: cover.appContentRect,
+            borderRadius: cover.appSeamBorderRadius,
+          ),
+          child: stage,
+        ),
+      );
+    }
+    return Opacity(opacity: opacity, child: stage);
   }
+}
+
+class _CoverAppSeamClipper extends CustomClipper<RRect> {
+  const _CoverAppSeamClipper({required this.rect, required this.borderRadius});
+
+  final Rect rect;
+  final BorderRadius borderRadius;
+
+  @override
+  RRect getClip(Size size) => borderRadius.toRRect(rect);
+
+  @override
+  bool shouldReclip(covariant _CoverAppSeamClipper oldClipper) =>
+      oldClipper.rect != rect || oldClipper.borderRadius != borderRadius;
 }
 
 /// The app in front. An app deniald resizes above the keyboard changes size
@@ -68,11 +110,13 @@ class _KeyboardResizeMotion extends StatefulWidget {
   const _KeyboardResizeMotion({
     super.key,
     required this.window,
+    required this.contentPadding,
     required this.fitWidth,
     required this.applyBackdrop,
   });
 
   final DenialWindow window;
+  final EdgeInsets contentPadding;
   final bool fitWidth;
   final bool applyBackdrop;
 
@@ -127,9 +171,7 @@ class _KeyboardResizeMotionState extends State<_KeyboardResizeMotion>
     return AnimatedBuilder(
       animation: _aspect,
       builder: (context, _) => WindowContentRect(
-        contentPadding: const EdgeInsets.only(
-          top: ReferenceShellMetrics.statusBarHeight,
-        ),
+        contentPadding: widget.contentPadding,
         window: widget.window,
         fitWidth: widget.fitWidth,
         heightPerWidth: widget.fitWidth && _aspect.value > 0.0

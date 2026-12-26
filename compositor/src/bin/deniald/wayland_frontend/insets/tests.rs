@@ -339,10 +339,186 @@ fn dialog_keeps_parent_and_receives_mobile_states_and_size() {
 #[test]
 fn system_insets_cover_only_the_bars_over_the_surface() {
     // A self-managed surface spans the status strip and must avoid it itself.
-    assert_eq!(mobile_system_insets(true, false), (48, 24));
+    assert_eq!(mobile_system_insets(true, false, (0, 0, 0, 0)), (48, 24));
     // An ordinary window is configured below the status strip: the status bar
     // covers none of its surface, while the home pill still lies over it.
-    assert_eq!(mobile_system_insets(false, false), (0, 24));
+    assert_eq!(mobile_system_insets(false, false, (0, 0, 0, 0)), (0, 24));
     // A window resized above the keyboard ends where the keyboard starts.
-    assert_eq!(mobile_system_insets(false, true), (0, 0));
+    assert_eq!(mobile_system_insets(false, true, (0, 0, 0, 0)), (0, 0));
+    // Portrait cover panel (left/right camera column) moves the top status row
+    // into the side camera header, so even a self-managed app has no top bar.
+    assert_eq!(mobile_system_insets(true, false, (0, 0, 398, 0)), (0, 24));
+    assert_eq!(mobile_system_insets(true, false, (398, 0, 0, 0)), (0, 24));
+    // Top camera strip pushes the window completely clear of the top bar.
+    assert_eq!(mobile_system_insets(true, false, (0, 398, 0, 0)), (0, 24));
+    // Bottom camera strip pushes the window clear of the home pill while
+    // keeping the top status bar active for a self-managed window.
+    assert_eq!(mobile_system_insets(true, false, (0, 0, 0, 398)), (48, 0));
+    assert_eq!(mobile_system_insets(false, false, (0, 0, 0, 398)), (0, 0));
+}
+
+#[test]
+fn cover_camera_cutout_follows_all_eight_transform_variants() {
+    // Physical MIX Flip 2 (bixi) 1208x1392 cover panel with 33% default strip
+    // (`398/1208 ≈ 32.95%`). Closed upright handheld uses Transform::_180 via
+    // `output_topology::cover_panel_rotation`, putting the dual cameras on the
+    // logical right edge; native left edge maps through native_to_logical for
+    // all 8 Smithay Transform variants.
+    let cases = [
+        (Transform::Normal, (1208, 1392), (399, 0, 0, 0)),
+        (Transform::Flipped180, (1208, 1392), (399, 0, 0, 0)),
+        (Transform::_90, (1392, 1208), (0, 399, 0, 0)),
+        (Transform::Flipped90, (1392, 1208), (0, 399, 0, 0)),
+        (Transform::_180, (1208, 1392), (0, 0, 399, 0)),
+        (Transform::Flipped, (1208, 1392), (0, 0, 399, 0)),
+        (Transform::_270, (1392, 1208), (0, 0, 0, 399)),
+        (Transform::Flipped270, (1392, 1208), (0, 0, 0, 399)),
+    ];
+    for (transform, size, expected) in cases {
+        assert_eq!(
+            cover_camera_cutout_insets_with("DSI-2", size.into(), transform, None, None),
+            expected,
+            "transform {transform:?}"
+        );
+    }
+}
+
+#[test]
+fn cover_camera_cutout_ignores_non_cover_outputs() {
+    for output_name in ["DSI-1", "DP-1", "HDMI-A-1", "eDP-1", ""] {
+        for transform in [
+            Transform::Normal,
+            Transform::_90,
+            Transform::_180,
+            Transform::_270,
+        ] {
+            assert_eq!(
+                cover_camera_cutout_insets_with(
+                    output_name,
+                    (1208, 1392).into(),
+                    transform,
+                    Some("right"),
+                    Some("33"),
+                ),
+                (0, 0, 0, 0),
+                "output {output_name} transform {transform:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cover_camera_cutout_env_overrides_are_case_insensitive_and_bounded() {
+    let size = Size::from((1000, 800));
+    // Explicit edge overrides (case-insensitive + whitespace).
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::Normal, Some(" Right "), None),
+        (0, 0, 330, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, Some("TOP"), Some("25%")),
+        (0, 200, 0, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, Some("bottom"), Some("40")),
+        (0, 0, 0, 320)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, Some("left"), Some("30")),
+        (300, 0, 0, 0)
+    );
+    // `none` disables the cutout completely.
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, Some("NONE"), Some("33")),
+        (0, 0, 0, 0)
+    );
+    // `auto` or invalid edge falls back to transform-derived edge.
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, Some("auto"), None),
+        (0, 0, 330, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with(
+            "DSI-2",
+            size,
+            Transform::Normal,
+            Some("diagonal"),
+            Some("not-a-number"),
+        ),
+        (330, 0, 0, 0)
+    );
+    // Percentage clamps to [0, 80] and rejects NaN / infinity.
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, None, Some("99")),
+        (0, 0, 800, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, None, Some("-5")),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(
+        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, None, Some("NaN")),
+        (0, 0, 330, 0)
+    );
+}
+
+#[test]
+fn mobile_safe_insets_and_rect_cover_ordinary_and_fullscreen_rotations() {
+    // Non-cover output: ordinary reserves 48px status top, fullscreen reserves 0.
+    assert_eq!(
+        mobile_safe_insets((1080, 2400).into(), (0, 0, 0, 0), false),
+        (0, 48, 0, 0)
+    );
+    assert_eq!(
+        mobile_safe_insets((1080, 2400).into(), (0, 0, 0, 0), true),
+        (0, 0, 0, 0)
+    );
+
+    // Portrait cover (right camera): top status bar moves into side camera safe
+    // zone, so both ordinary and fullscreen windows use full column height.
+    let right_cutout = (0, 0, 399, 0);
+    assert_eq!(
+        mobile_safe_insets((1208, 1392).into(), right_cutout, false),
+        (0, 0, 399, 0)
+    );
+    assert_eq!(
+        mobile_safe_insets((1208, 1392).into(), right_cutout, true),
+        (0, 0, 399, 0)
+    );
+    let rect = inset_output_rectangle(
+        Rectangle::new((100, 50).into(), (1208, 1392).into()),
+        mobile_safe_insets((1208, 1392).into(), right_cutout, false),
+    );
+    assert_eq!(rect, Rectangle::new((100, 50).into(), (809, 1392).into()));
+
+    // Portrait inverted cover (left camera): shifted right past camera column.
+    let left_cutout = (399, 0, 0, 0);
+    let rect = inset_output_rectangle(
+        Rectangle::new((100, 50).into(), (1208, 1392).into()),
+        mobile_safe_insets((1208, 1392).into(), left_cutout, false),
+    );
+    assert_eq!(rect, Rectangle::new((499, 50).into(), (809, 1392).into()));
+
+    // Landscape top camera: top inset is full 399px camera band (> 48px status).
+    let top_cutout = (0, 399, 0, 0);
+    assert_eq!(
+        mobile_safe_insets((1392, 1208).into(), top_cutout, false),
+        (0, 399, 0, 0)
+    );
+    assert_eq!(
+        mobile_safe_insets((1392, 1208).into(), top_cutout, true),
+        (0, 399, 0, 0)
+    );
+
+    // Landscape bottom camera: ordinary reserves top status bar + bottom camera,
+    // fullscreen reserves only bottom camera.
+    let bottom_cutout = (0, 0, 0, 399);
+    assert_eq!(
+        mobile_safe_insets((1392, 1208).into(), bottom_cutout, false),
+        (0, 48, 0, 399)
+    );
+    assert_eq!(
+        mobile_safe_insets((1392, 1208).into(), bottom_cutout, true),
+        (0, 0, 0, 399)
+    );
 }

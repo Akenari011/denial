@@ -17,6 +17,7 @@ import 'package:denial_flutter_sdk/shell_color_scheme.dart';
 import 'package:denial_flutter_sdk/shell_theme.dart';
 import 'package:denial_flutter_sdk/tokens.dart';
 
+import '../../features/mobile/cover_screen_layout.dart';
 import '../burn_in_shift.dart';
 import '../sampled_ink.dart';
 import 'shade_expansion_motion.dart';
@@ -28,9 +29,11 @@ import 'status_glyphs.dart';
 /// The status row's geometry and its path into the shade header, shared by
 /// [ShadeStatusBar] and [ShadeHeaderStatusLayer].
 class _StatusGeometry {
-  _StatusGeometry.of(BuildContext context)
-    : topPadding = MediaQuery.paddingOf(context).top,
-      referenceScale = colorOsShadeScaleForViewport(MediaQuery.sizeOf(context));
+  _StatusGeometry.of(BuildContext context, {Size? viewportSize, double? topPaddingOverride})
+    : topPadding = topPaddingOverride ?? MediaQuery.paddingOf(context).top,
+      referenceScale = colorOsShadeScaleForViewport(
+        viewportSize ?? MediaQuery.sizeOf(context),
+      );
 
   final double topPadding;
   final double referenceScale;
@@ -236,8 +239,20 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
     final controller = ref.read(referenceShellProvider.notifier);
     final fallback = _statusForeground(context, ref);
     final sampledInks = ref.read(_statusSampledInksProvider);
-    final geometry = _StatusGeometry.of(context);
     final screenSize = MediaQuery.sizeOf(context);
+    final cover = coverScreenGeometry(context, ref, viewportSize: screenSize);
+    final hidePortraitCollapsedRow = cover.isSideCamera;
+    final horizontalAvoid = cover.statusBarHorizontalInsets;
+    final coverLeftInset = horizontalAvoid.left;
+    final coverRightInset = horizontalAvoid.right;
+    final effectiveWidth = math.max(
+      1.0,
+      screenSize.width - coverLeftInset - coverRightInset,
+    );
+    final geometry = _StatusGeometry.of(
+      context,
+      viewportSize: cover.active ? cover.appContentRect.size : screenSize,
+    );
     _screenHeight = screenSize.height;
     _closedHitHeight = geometry.closedHitHeight;
     _covered = _isCovered();
@@ -262,17 +277,18 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
     );
     final clockSampleWidth = math.min(
       104.0 * textScale,
-      math.max(1.0, screenSize.width * 0.36 - sampleInset),
+      math.max(1.0, effectiveWidth * 0.36 - sampleInset),
     );
     final clusterSampleWidth = math.min(
       192.0 * textScale,
-      math.max(1.0, screenSize.width * 0.54 - sampleInset),
+      math.max(1.0, effectiveWidth * 0.54 - sampleInset),
     );
-    final sampling = !hidden && !_shadeActive && !locked;
+    final sampling =
+        !hidden && !hidePortraitCollapsedRow && !_shadeActive && !locked;
 
     return Positioned(
-      left: 0,
-      right: 0,
+      left: cover.isSideCamera ? cover.safeAreaInsets.left : 0,
+      right: cover.isSideCamera ? cover.safeAreaInsets.right : 0,
       top: 0,
       height: open ? geometry.openHitHeight : geometry.closedHitHeight,
       child: GestureDetector(
@@ -339,19 +355,21 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
               distance: geometry.closedHitHeight,
               builder: (context, gone) => BurnInShift(
                 child: RepaintBoundary(
-                  child: gone || _covered
+                  child: gone || _covered || hidePortraitCollapsedRow
                       ? const SizedBox.expand()
                       : _SampledStatusRow(
                           geometry: geometry,
                           fallback: fallback,
                           sampledInks: sampledInks,
+                          leftExtraInset: coverLeftInset,
+                          rightExtraInset: coverRightInset,
                         ),
                 ),
               ),
             ),
             if (sampling) ...[
               PositionedDirectional(
-                start: sampleInset,
+                start: sampleInset + coverLeftInset,
                 top: geometry.topPadding,
                 width: clockSampleWidth,
                 height: ReferenceShellMetrics.statusBarHeight,
@@ -372,7 +390,7 @@ class _ShadeStatusBarState extends ConsumerState<ShadeStatusBar> {
                 ),
               ),
               PositionedDirectional(
-                end: sampleInset,
+                end: sampleInset + coverRightInset,
                 top: geometry.topPadding,
                 width: clusterSampleWidth,
                 height: ReferenceShellMetrics.statusBarHeight,
@@ -461,11 +479,15 @@ class _SampledStatusRow extends StatelessWidget {
     required this.geometry,
     required this.fallback,
     required this.sampledInks,
+    this.leftExtraInset = 0.0,
+    this.rightExtraInset = 0.0,
   });
 
   final _StatusGeometry geometry;
   final Color fallback;
   final ValueListenable<_StatusSampledInks> sampledInks;
+  final double leftExtraInset;
+  final double rightExtraInset;
 
   @override
   Widget build(BuildContext context) {
@@ -477,8 +499,8 @@ class _SampledStatusRow extends StatelessWidget {
         children: [
           Positioned(
             top: geometry.collapsedTop,
-            left: _StatusGeometry.collapsedHorizontalInset,
-            right: _StatusGeometry.collapsedHorizontalInset,
+            left: _StatusGeometry.collapsedHorizontalInset + leftExtraInset,
+            right: _StatusGeometry.collapsedHorizontalInset + rightExtraInset,
             height: _StatusGeometry.collapsedHeight,
             child: Row(
               children: [
@@ -493,7 +515,7 @@ class _SampledStatusRow extends StatelessWidget {
             ),
           ),
           PositionedDirectional(
-            start: _StatusGeometry.collapsedHorizontalInset,
+            start: _StatusGeometry.collapsedHorizontalInset + leftExtraInset,
             top: geometry.clockStartTop,
             child: TweenAnimationBuilder<Color?>(
               tween: ColorTween(end: sampled.clock ?? fallback),
@@ -670,7 +692,13 @@ class _ShadeHeaderStatusLayerState
     final sampledInks = ref.read(_statusSampledInksProvider);
     final panelText = context.shellColors.panelText;
     final dateColor = context.shellColors.textSecondary;
-    final geometry = _StatusGeometry.of(context);
+    final cover = coverScreenGeometry(context, ref);
+    final geometry = _StatusGeometry.of(
+      context,
+      viewportSize: cover.active ? cover.appContentRect.size : null,
+      topPaddingOverride:
+          cover.active && cover.cameraEdge == CoverCameraEdge.top ? 0.0 : null,
+    );
     final direction = Directionality.of(context);
     if (_geometry != geometry || _direction != direction) {
       _geometry = geometry;
@@ -678,7 +706,9 @@ class _ShadeHeaderStatusLayerState
       _syncOffsets();
     }
     return _frozen = IgnorePointer(
-      child: RepaintBoundary(
+      child: Padding(
+        padding: cover.active ? cover.safeAreaInsets : EdgeInsets.zero,
+        child: RepaintBoundary(
         child: !_shown
             ? const SizedBox.expand()
             : ValueListenableBuilder<_StatusSampledInks>(
@@ -765,6 +795,7 @@ class _ShadeHeaderStatusLayerState
                   );
                 },
               ),
+        ),
       ),
     );
   }

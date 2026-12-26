@@ -1,4 +1,7 @@
 import 'package:flutter/widgets.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../features/mobile/cover_screen_layout.dart';
 
 // The reference device renders its 1220 px-wide panel at Android's configured
 // 480 dpi density, which is exactly 406 2/3 dp.
@@ -86,48 +89,72 @@ EdgeInsets _divideInsets(EdgeInsets insets, double divisor) => EdgeInsets.only(
 
 /// The shade and its dialogs live in separate overlay layers. Give both the
 /// same reference units while keeping text and glyphs at their native size.
-class ShadeReferenceViewport extends StatelessWidget {
+/// On the outer cover screen (`DSI-2`), confine the reference viewport strictly
+/// to the unobstructed safe rectangle so Control Center tiles, sliders,
+/// notifications, and every detail sheet stay completely clear of the dual
+/// cameras in all four rotations.
+class ShadeReferenceViewport extends ConsumerWidget {
   const ShadeReferenceViewport({required this.child, super.key});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final viewport = Size(constraints.maxWidth, constraints.maxHeight);
-        final scale = colorOsShadeScaleForViewport(viewport);
-        final referenceSize = Size(
-          viewport.width / scale,
-          viewport.height / scale,
-        );
-        final media = MediaQuery.of(context);
-        final referenceMedia = media.copyWith(
-          size: referenceSize,
-          devicePixelRatio: media.devicePixelRatio * scale,
-          textScaler: TextScaler.linear(media.textScaler.scale(1) / scale),
-          padding: _divideInsets(media.padding, scale),
-          viewPadding: _divideInsets(media.viewPadding, scale),
-          viewInsets: _divideInsets(media.viewInsets, scale),
-          systemGestureInsets: _divideInsets(media.systemGestureInsets, scale),
-        );
-        return ClipRect(
-          child: Align(
-            alignment: Alignment.topLeft,
-            child: Transform.scale(
-              scale: scale,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final cover = coverScreenGeometry(context, ref);
+    final coverPadding = cover.active ? cover.safeAreaInsets : EdgeInsets.zero;
+    return Padding(
+      padding: coverPadding,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final viewport = Size(constraints.maxWidth, constraints.maxHeight);
+          final scale = colorOsShadeScaleForViewport(viewport);
+          final referenceSize = Size(
+            viewport.width / scale,
+            viewport.height / scale,
+          );
+          final media = MediaQuery.of(context);
+          final adjustedPadding = EdgeInsets.only(
+            left: coverPadding.left > 0 ? 0.0 : media.padding.left,
+            top: coverPadding.top > 0 ? 0.0 : media.padding.top,
+            right: coverPadding.right > 0 ? 0.0 : media.padding.right,
+            bottom: coverPadding.bottom > 0 ? 0.0 : media.padding.bottom,
+          );
+          final adjustedViewPadding = EdgeInsets.only(
+            left: coverPadding.left > 0 ? 0.0 : media.viewPadding.left,
+            top: coverPadding.top > 0 ? 0.0 : media.viewPadding.top,
+            right: coverPadding.right > 0 ? 0.0 : media.viewPadding.right,
+            bottom: coverPadding.bottom > 0 ? 0.0 : media.viewPadding.bottom,
+          );
+          final referenceMedia = media.copyWith(
+            size: referenceSize,
+            devicePixelRatio: media.devicePixelRatio * scale,
+            textScaler: TextScaler.linear(media.textScaler.scale(1) / scale),
+            padding: _divideInsets(adjustedPadding, scale),
+            viewPadding: _divideInsets(adjustedViewPadding, scale),
+            viewInsets: _divideInsets(media.viewInsets, scale),
+            systemGestureInsets: _divideInsets(
+              media.systemGestureInsets,
+              scale,
+            ),
+          );
+          return ClipRect(
+            child: Align(
               alignment: Alignment.topLeft,
-              child: SizedBox.fromSize(
-                size: referenceSize,
-                child: MediaQuery(
-                  data: referenceMedia,
-                  child: ShadeReferenceGeometry(scale: scale, child: child),
+              child: Transform.scale(
+                scale: scale,
+                alignment: Alignment.topLeft,
+                child: SizedBox.fromSize(
+                  size: referenceSize,
+                  child: MediaQuery(
+                    data: referenceMedia,
+                    child: ShadeReferenceGeometry(scale: scale, child: child),
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
