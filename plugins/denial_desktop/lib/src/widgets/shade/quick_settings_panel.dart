@@ -62,7 +62,6 @@ import 'shade_expansion_motion.dart';
 import 'shade_live_scope.dart';
 import 'shade_reference_geometry.dart';
 import 'status_bar.dart';
-import '../../features/mobile/cover_screen_layout.dart';
 import '../../state/phone_desk.dart';
 
 enum ShadePage { notifications, quickSettings }
@@ -898,8 +897,6 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
     final editing = ref.watch(
       mobileQuickTileEditProvider.select((state) => state.editing),
     );
-    final onCover = isCoverScreen(context, ref);
-    final horizontalInset = onCover ? 18.0 : 28.0;
     final padding = MediaQuery.paddingOf(context);
     return _frozen = ShadeDismissGesture(
       progress: widget.progress,
@@ -914,7 +911,7 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
                   ShadeHeaderClock.blockHeight *
                   ShadeReferenceGeometry.inverseScaleOf(context),
               child: Padding(
-                padding: EdgeInsets.symmetric(horizontal: horizontalInset),
+                padding: const EdgeInsets.symmetric(horizontal: 28),
                 child: Align(
                   alignment: AlignmentDirectional.centerEnd,
                   // Like the tiles: water that follows the shade and is
@@ -938,12 +935,7 @@ class _ControlCenterPageState extends ConsumerState<_ControlCenterPage> {
               child: SingleChildScrollView(
                 controller: _scrollController,
                 primary: false,
-                padding: EdgeInsets.fromLTRB(
-                  horizontalInset,
-                  0,
-                  horizontalInset,
-                  24,
-                ),
+                padding: const EdgeInsets.fromLTRB(28, 0, 28, 24),
                 child: RepaintBoundary(
                   child: _QuickSettingsTilesSection(
                     progress: widget.progress,

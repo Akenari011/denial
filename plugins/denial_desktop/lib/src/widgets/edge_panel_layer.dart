@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 
@@ -18,7 +16,6 @@ import 'liquid_pill.dart';
 import 'sampled_ink.dart';
 import 'osk/shell_osk_host.dart';
 import '../state/input_deck.dart';
-import '../features/mobile/cover_screen_layout.dart';
 import '../state/osk_shape.dart';
 
 import 'package:denial_flutter_sdk/rendering.dart';
@@ -728,30 +725,22 @@ class _EdgePanelSheet extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final size = MediaQuery.sizeOf(context);
-    final cover = coverScreenGeometry(context, ref, viewportSize: size);
     final shortcuts = ref.watch(
       referenceShellProvider.select((state) => state.oskShortcuts),
     );
     final shape = ref.watch(oskShapeProvider);
-    final effectiveSize = cover.active ? cover.appContentRect.size : size;
-    final rawHeight = ReferenceShellMetrics.edgePanelHeight(
-      effectiveSize,
+    final panelHeight = ReferenceShellMetrics.edgePanelHeight(
+      size,
       shortcuts: shortcuts,
       shape: shape,
     );
-    final panelHeight = cover.active
-        ? math.min(rawHeight, math.max(120.0, effectiveSize.height))
-        : rawHeight;
 
-    return Padding(
-      padding: cover.oskInsets,
-      child: Align(
-        alignment: Alignment.bottomCenter,
-        child: SizedBox(
-          width: double.infinity,
-          height: panelHeight,
-          child: const _EdgePanelContent(),
-        ),
+    return Align(
+      alignment: Alignment.bottomCenter,
+      child: SizedBox(
+        width: double.infinity,
+        height: panelHeight,
+        child: const _EdgePanelContent(),
       ),
     );
   }
