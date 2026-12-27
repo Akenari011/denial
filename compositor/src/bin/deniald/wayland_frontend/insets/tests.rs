@@ -460,24 +460,6 @@ fn cover_camera_cutout_env_overrides_are_case_insensitive_and_bounded() {
         cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, None, Some("NaN")),
         (0, 0, 330, 0)
     );
-    // Double trailing `%` is invalid and falls back to default 33.0% (matching Dart).
-    assert_eq!(
-        cover_camera_cutout_insets_with("DSI-2", size, Transform::_180, None, Some("25%%")),
-        (0, 0, 330, 0)
-    );
-    // Tiny positive percentage that rounds to 0px yields zero cutout and ordinary status inset.
-    let tiny_cutout = cover_camera_cutout_insets_with(
-        "DSI-2",
-        Size::from((402, 464)),
-        Transform::_180,
-        None,
-        Some("0.01"),
-    );
-    assert_eq!(tiny_cutout, (0, 0, 0, 0));
-    assert_eq!(
-        mobile_safe_insets((402, 464).into(), tiny_cutout, false),
-        (0, 48, 0, 0)
-    );
 }
 
 #[test]

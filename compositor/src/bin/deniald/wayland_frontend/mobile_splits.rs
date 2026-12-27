@@ -658,12 +658,11 @@ impl WaylandFrontend {
             return Some(0);
         }
         let output = self.mobile_split_output_geometry()?;
-        let cutout = self.mobile_split_output_cutout();
         let window = self.window_for_root_surface(&root)?;
         let geometry = self.window_geometry_target(&window);
-        Some(mobile_split_keyboard_overlap_for(
-            output, geometry, cutout, height,
-        ))
+        let keyboard_top = output.loc.y + output.size.h - height;
+        let window_bottom = geometry.loc.y + geometry.size.h;
+        Some(u32::try_from((window_bottom - keyboard_top).max(0)).unwrap_or(0))
     }
 
     fn detach_root_from_mobile_splits(&mut self, root: &ObjectId) -> Vec<ObjectId> {
@@ -688,20 +687,6 @@ impl WaylandFrontend {
                 .then(|| window.clone())
         })
     }
-}
-
-fn mobile_split_keyboard_overlap_for(
-    output: Rectangle<i32, Logical>,
-    geometry: Rectangle<i32, Logical>,
-    cutout: (i32, i32, i32, i32),
-    keyboard_height: i32,
-) -> u32 {
-    if keyboard_height <= 0 {
-        return 0;
-    }
-    let keyboard_top = output.loc.y + output.size.h - cutout.3.max(0) - keyboard_height;
-    let window_bottom = geometry.loc.y + geometry.size.h;
-    u32::try_from((window_bottom - keyboard_top).max(0)).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -801,47 +786,5 @@ mod tests {
             Some(LayoutDirection::Up),
             landscape
         ));
-    }
-
-    #[test]
-    fn mobile_split_keyboard_overlap_accounts_for_bottom_cover_cutout() {
-        // Non-cover output (cutout == 0): keyboard sits flush against output bottom.
-        let phone = Rectangle::new((0, 0).into(), (408, 970).into());
-        let top_tile = Rectangle::new((12, 60).into(), (384, 400).into());
-        let bottom_tile = Rectangle::new((12, 476).into(), (384, 460).into());
-        assert_eq!(
-            mobile_split_keyboard_overlap_for(phone, top_tile, (0, 0, 0, 0), 300),
-            0
-        );
-        // keyboard_top = 970 - 300 = 670, window_bottom = 476 + 460 = 936 -> 266.
-        assert_eq!(
-            mobile_split_keyboard_overlap_for(phone, bottom_tile, (0, 0, 0, 0), 300),
-            266
-        );
-        assert_eq!(
-            mobile_split_keyboard_overlap_for(phone, bottom_tile, (0, 0, 0, 0), 0),
-            0
-        );
-
-        // Landscape cover rotate270 (bottom camera strip cutout.3 = 399):
-        // keyboard is lifted above the bottom camera strip, so keyboard_top =
-        // 20 + 1208 - 399 - 240 = 589.
-        let landscape = Rectangle::new((10, 20).into(), (1392, 1208).into());
-        let upper_tile = Rectangle::new((22, 80).into(), (1368, 300).into());
-        let lower_tile = Rectangle::new((22, 400).into(), (1368, 417).into());
-        assert_eq!(
-            mobile_split_keyboard_overlap_for(landscape, upper_tile, (0, 0, 0, 399), 240),
-            0
-        );
-        // lower_tile bottom = 817; 817 - 589 = 228.
-        assert_eq!(
-            mobile_split_keyboard_overlap_for(landscape, lower_tile, (0, 0, 0, 399), 240),
-            228
-        );
-        // Right-edge camera cutout has cutout.3 == 0 and leaves bottom anchor unchanged.
-        assert_eq!(
-            mobile_split_keyboard_overlap_for(landscape, lower_tile, (0, 0, 399, 0), 240),
-            0
-        );
     }
 }

@@ -187,9 +187,10 @@ fn cover_cutout_edge_for_transform(transform: Transform) -> CoverCutoutEdge {
 fn cover_cutout_percent(override_value: Option<&str>) -> f64 {
     override_value
         .and_then(|value| {
-            let trimmed = value.trim();
-            let stripped = trimmed.strip_suffix('%').unwrap_or(trimmed).trim();
-            stripped
+            value
+                .trim()
+                .trim_end_matches('%')
+                .trim()
                 .parse::<f64>()
                 .ok()
                 .filter(|percent| percent.is_finite())

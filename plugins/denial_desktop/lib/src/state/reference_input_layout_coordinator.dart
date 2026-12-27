@@ -1,4 +1,3 @@
-import 'dart:async' show StreamSubscription, unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
@@ -10,7 +9,6 @@ import 'package:denial_flutter_sdk/input.dart';
 import 'package:denial_flutter_sdk/models.dart';
 import 'package:denial_flutter_sdk/platform.dart';
 
-import '../features/mobile/cover_screen_layout.dart';
 import 'mobile_split_state.dart';
 import 'phone_desk_input.dart';
 import 'reference_shell_state.dart';
@@ -18,83 +16,16 @@ import 'reference_shell_metrics.dart';
 
 /// Publishes the mobile shell's immutable native input-routing snapshot.
 class ReferenceInputLayoutCoordinator {
-  ReferenceInputLayoutCoordinator(this._bridge) {
-    _displayLayoutSub = _bridge.displayLayouts.listen(_onDisplayLayout);
-    unawaited(_hydrateDisplayTopology());
-  }
+  ReferenceInputLayoutCoordinator(this._bridge);
 
   final DenialBridge _bridge;
   int _inputLayoutEpoch = 0;
-  StreamSubscription<DisplayLayout>? _displayLayoutSub;
-  DisplayLayout? _displayLayout;
-  DenialOutputTransform? _coverTransform;
-  int _transformRefreshGen = 0;
-  void Function()? _republishLast;
 
   /// Beside a desk the phone's layout goes to the composer, from the phone's
   /// origin in the scene.
   Offset _sceneOrigin = Offset.zero;
   PhoneDeskInputComposer? _composer;
   InputLayoutSnapshot? _lastInputLayoutSnapshot;
-
-  void _onDisplayLayout(DisplayLayout layout) {
-    _displayLayout = layout;
-    CoverScreenRuntimeTracker.latestLayout = layout;
-    final hasCover = layout.outputs.any((o) => o.name == coverPanelOutputName);
-    if (hasCover) {
-      unawaited(_refreshCoverTransform());
-    }
-  }
-
-  Future<void> _hydrateDisplayTopology() async {
-    try {
-      final layout = await _bridge.getDisplayLayout();
-      if (layout != null) {
-        _onDisplayLayout(layout);
-      } else {
-        await _refreshCoverTransform();
-      }
-    } on Object {
-      // Fall back to CoverScreenRuntimeTracker when bridge is unavailable.
-    }
-  }
-
-  Future<void> _refreshCoverTransform() async {
-    final gen = ++_transformRefreshGen;
-    try {
-      final config = await _bridge.readOutputConfiguration();
-      if (gen != _transformRefreshGen) return;
-      for (final output in config.outputs) {
-        if (output.name == coverPanelOutputName) {
-          final changed = _coverTransform != output.transform;
-          _coverTransform = output.transform;
-          CoverScreenRuntimeTracker.latestTransform = output.transform;
-          if (changed) {
-            invalidate();
-            _republishLast?.call();
-          }
-          return;
-        }
-      }
-    } on Object {
-      // Retain last known transform when bridge query fails.
-    }
-  }
-
-  CoverScreenGeometry _resolveCover(Size viewSize) {
-    final layout = _displayLayout ?? CoverScreenRuntimeTracker.latestLayout;
-    final onCover = isCoverScreenViewport(viewSize, layout);
-    if (!onCover) return CoverScreenGeometry.inactive;
-    final transform =
-        _coverTransform ??
-        CoverScreenRuntimeTracker.latestTransform ??
-        DenialOutputTransform.rotate180;
-    return CoverScreenGeometry.resolve(
-      viewportSize: viewSize,
-      isCover: true,
-      transform: transform,
-    );
-  }
 
   void invalidate() {
     _lastInputLayoutSnapshot = null;
@@ -119,21 +50,6 @@ class ReferenceInputLayoutCoordinator {
     if (viewSize.width <= 0 || viewSize.height <= 0) {
       return;
     }
-    _republishLast = () => publish(
-      state: state,
-      viewSize: viewSize,
-      interactions: interactions,
-      edgePanelProgress: edgePanelProgress,
-      edgePanelViewportScroll: edgePanelViewportScroll,
-      topInset: topInset,
-      appsMoving: appsMoving,
-      resizeApps: resizeApps,
-      keyboardShape: keyboardShape,
-      overLockWindow: overLockWindow,
-      homeWidgetRegions: homeWidgetRegions,
-      sceneOrigin: sceneOrigin,
-      composer: composer,
-    );
     _sceneOrigin = sceneOrigin;
     _composer = composer;
 
@@ -144,32 +60,21 @@ class ReferenceInputLayoutCoordinator {
     final edgePanelActive =
         state.edgePanelEngaged || resolvedEdgePanelProgress > 0.0;
     final shortcuts = state.oskShortcuts;
-    final cover = _resolveCover(viewSize);
-    final edgePanelRect = coverEdgePanelRect(
+    final edgePanelRect = ReferenceShellMetrics.edgePanelRect(
       viewSize,
-      cover,
       resolvedEdgePanelProgress,
-      shortcuts: shortcuts,
-      shape: keyboardShape,
-    );
-    final scrollStripRect = coverEdgePanelScrollStripRect(
-      viewSize,
-      cover,
       shortcuts: shortcuts,
       shape: keyboardShape,
     );
     List<Rect> softwareKeyboardRegions({required bool scrollStripVisible}) =>
         <Rect>[
-          if (!scrollStripVisible)
-            ReferenceShellMetrics.edgePanelGestureRect(
-              viewSize,
-            ).intersect(Offset.zero & viewSize),
-          if (edgePanelRect.height > 0.0 && edgePanelRect.width > 0.0)
-            edgePanelRect,
-          if (scrollStripVisible &&
-              scrollStripRect.height > 0.0 &&
-              scrollStripRect.width > 0.0)
-            scrollStripRect,
+          ...ReferenceShellMetrics.softwareKeyboardRegions(
+            viewSize,
+            progress: resolvedEdgePanelProgress,
+            scrollStripVisible: scrollStripVisible,
+            shortcuts: shortcuts,
+            shape: keyboardShape,
+          ),
           for (final region in interactions.keepEditorFocusRegions)
             if (!region
                 .shift(-_sceneOrigin)
@@ -232,7 +137,12 @@ class ReferenceInputLayoutCoordinator {
           shortcuts: shortcuts,
           shape: keyboardShape,
         ),
-        keyboardTop: edgePanelRect.top,
+        keyboardTop: ReferenceShellMetrics.edgePanelRect(
+          viewSize,
+          resolvedEdgePanelProgress,
+          shortcuts: shortcuts,
+          shape: keyboardShape,
+        ).top,
       );
       _publishInputLayout(
         viewSize: viewSize,
@@ -314,10 +224,12 @@ class ReferenceInputLayoutCoordinator {
         if (edgePanelRect.top >
             ReferenceShellMetrics.gestureKeyboardRect(viewSize).top)
           ReferenceShellMetrics.gestureKeyboardRect(viewSize),
-        if (scrollStripVisible &&
-            scrollStripRect.height > 0.0 &&
-            scrollStripRect.width > 0.0)
-          scrollStripRect,
+        if (scrollStripVisible)
+          ReferenceShellMetrics.edgePanelScrollStripRect(
+            viewSize,
+            shortcuts: shortcuts,
+            shape: keyboardShape,
+          ),
       ] else ...[
         if (!statusEdge) ReferenceShellMetrics.statusRect(viewSize),
         if (!pillsEdge) ...[
@@ -708,11 +620,5 @@ class ReferenceInputLayoutCoordinator {
     }
     _inputLayoutEpoch = snapshot.epoch;
     _lastInputLayoutSnapshot = snapshot;
-  }
-
-  void dispose() {
-    unawaited(_displayLayoutSub?.cancel());
-    _displayLayoutSub = null;
-    _republishLast = null;
   }
 }

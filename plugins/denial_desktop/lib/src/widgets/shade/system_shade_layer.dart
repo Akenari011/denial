@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:denial_flutter_sdk/motion.dart';
 
-import '../../features/mobile/cover_screen_layout.dart';
 import 'quick_settings_panel.dart';
 import 'shade_progress.dart';
 import 'status_bar.dart';
@@ -124,15 +123,7 @@ class _SystemShadeLayerState extends ConsumerState<SystemShadeLayer>
   }
 
   void _selectPageFromStatusBar(Offset position) {
-    final screenSize = MediaQuery.sizeOf(context);
-    final cover = readCoverScreenGeometry(
-      context,
-      ref,
-      viewportSize: screenSize,
-    );
-    final width = cover.isSideCamera
-        ? cover.appContentRect.width
-        : screenSize.width;
+    final width = MediaQuery.sizeOf(context).width;
     final downOnRight = position.dx >= width / 2;
     final quickSettingsOnRight =
         Directionality.of(context) == TextDirection.ltr;

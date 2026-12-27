@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:denial_desktop/src/state/reference_shell_controller.dart';
 import 'package:denial_desktop/src/state/reference_shell_metrics.dart';
 
@@ -17,7 +19,6 @@ import 'sampled_ink.dart';
 import 'osk/shell_osk_host.dart';
 import '../state/input_deck.dart';
 import '../features/mobile/cover_screen_layout.dart';
-import '../state/phone_desk.dart';
 import '../state/osk_shape.dart';
 
 import 'package:denial_flutter_sdk/rendering.dart';
@@ -131,14 +132,8 @@ class _MobileKeyboardViewportState
     final shape = ref.watch(oskShapeProvider);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cover = coverScreenGeometry(
-          context,
-          ref,
-          viewportSize: constraints.biggest,
-        );
-        _panelHeight = coverEdgePanelHeight(
+        _panelHeight = ReferenceShellMetrics.edgePanelHeight(
           constraints.biggest,
-          cover,
           shortcuts: shortcuts,
           shape: shape,
         );
@@ -263,11 +258,8 @@ class _EdgePanelLayerState extends ConsumerState<EdgePanelLayer>
   /// height.
   void _measure() {
     final state = ref.read(referenceShellProvider);
-    final size = MediaQuery.sizeOf(context);
-    final cover = readCoverScreenGeometry(context, ref, viewportSize: size);
-    _panelHeight = coverEdgePanelHeight(
-      size,
-      cover,
+    _panelHeight = ReferenceShellMetrics.edgePanelHeight(
+      MediaQuery.sizeOf(context),
       shortcuts: state.oskShortcuts,
       shape: ref.read(oskShapeProvider),
     );
@@ -357,13 +349,6 @@ class _EdgePanelLayerState extends ConsumerState<EdgePanelLayer>
       (_, _) => _measure(),
     );
     ref.listen(oskShapeProvider, (_, _) => _measure());
-    ref.listen(
-      sceneDisplayLayoutProvider(ShellPart.of(context)),
-      (_, _) => _measure(),
-    );
-    ref.listen(coverOutputTransformProvider, (_, _) => _measure());
-
-    final cover = coverScreenGeometry(context, ref);
 
     return SizedBox.expand(
       child: Stack(
@@ -380,14 +365,9 @@ class _EdgePanelLayerState extends ConsumerState<EdgePanelLayer>
                     enabled: _scrollReady,
                     thumb: widget.hints,
                   ),
-                  Padding(
-                    padding: cover.oskInsets,
-                    child: ClipRect(
-                      child: RetainedTranslation(
-                        translation: _translation,
-                        child: const _EdgePanelSheet(),
-                      ),
-                    ),
+                  RetainedTranslation(
+                    translation: _translation,
+                    child: const _EdgePanelSheet(),
                   ),
                 ],
               ),
@@ -579,23 +559,17 @@ class _EdgePanelScrollStrip extends ConsumerWidget {
 
     final controller = ref.read(referenceShellProvider.notifier);
     final size = MediaQuery.sizeOf(context);
-    final shape = ref.watch(oskShapeProvider);
-    final cover = coverScreenGeometry(context, ref, viewportSize: size);
-    final panelHeight = coverEdgePanelHeight(
+    final panelHeight = ReferenceShellMetrics.edgePanelHeight(
       size,
-      cover,
       shortcuts: shortcuts,
-      shape: shape,
-    );
-    final stripRect = coverEdgePanelScrollStripRect(
-      size,
-      cover,
-      shortcuts: shortcuts,
-      shape: shape,
+      shape: ref.watch(oskShapeProvider),
     );
 
-    return Positioned.fromRect(
-      rect: stripRect,
+    return Positioned(
+      top: 0,
+      right: 0,
+      bottom: panelHeight,
+      width: ReferenceShellMetrics.edgePanelScrollStripWidth,
       child: GestureDetector(
         // The Back strip under the keyboard lies along the same edge: both
         // see the touch, and a swipe inward goes back while one up or down
@@ -759,19 +733,25 @@ class _EdgePanelSheet extends ConsumerWidget {
       referenceShellProvider.select((state) => state.oskShortcuts),
     );
     final shape = ref.watch(oskShapeProvider);
-    final panelHeight = coverEdgePanelHeight(
-      size,
-      cover,
+    final effectiveSize = cover.active ? cover.appContentRect.size : size;
+    final rawHeight = ReferenceShellMetrics.edgePanelHeight(
+      effectiveSize,
       shortcuts: shortcuts,
       shape: shape,
     );
+    final panelHeight = cover.active
+        ? math.min(rawHeight, math.max(120.0, effectiveSize.height))
+        : rawHeight;
 
-    return Align(
-      alignment: Alignment.bottomCenter,
-      child: SizedBox(
-        width: double.infinity,
-        height: panelHeight,
-        child: const _EdgePanelContent(),
+    return Padding(
+      padding: cover.oskInsets,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: SizedBox(
+          width: double.infinity,
+          height: panelHeight,
+          child: const _EdgePanelContent(),
+        ),
       ),
     );
   }
